@@ -32,7 +32,7 @@ MAP
   -install_name @rpath/libCaptionAudio.dylib -o "$APP/Contents/Frameworks/libCaptionAudio.dylib"
 "$SWIFTC" -O -swift-version 5 -parse-as-library -emit-library -module-name CaptionFlowEngine \
   -target "$ARCH-apple-macosx14.0" -sdk "$SDK" -I "$NATIVE_BUILD" -L "$APP/Contents/Frameworks" -lCaptionAudio -Xlinker -rpath -Xlinker @loader_path \
-  Sources/CaptionFlow/{AppState,AudioCapture,CommunitySupport,Preferences,ProgressiveCaption,WorkerBridge,ReleaseInfo,CaptionRetentionBuffer,LiveCaptionDocument,TranscriptScroll}.swift \
+  Sources/CaptionFlow/{AppState,AudioCapture,AudioFileInput,CommunitySupport,Preferences,ProgressiveCaption,WorkerBridge,ReleaseInfo,CaptionRetentionBuffer,LiveCaptionDocument,TranscriptScroll}.swift \
   gpui/native/*.swift -o "$APP/Contents/Frameworks/libCaptionFlowEngine.dylib"
 rm -rf "$APP/Contents/Resources/worker"
 mkdir -p "$APP/Contents/Resources/worker"

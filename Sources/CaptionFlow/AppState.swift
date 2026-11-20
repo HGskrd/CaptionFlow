@@ -50,6 +50,7 @@ final class AppState: ObservableObject {
     @Published var speakers: [String: String] = [:]
     @Published var sourceEventCount = 0
     @Published var translationEventCount = 0
+    private var sourceFile: URL?
     private var worker: WorkerBridge?
     private var audio: AudioCapture?
     private var captureTask: Task<Void, Never>?
@@ -66,6 +67,7 @@ final class AppState: ObservableObject {
     private var playbackTask: Task<Void, Never>?
     private var expirationTask: Task<Void, Never>?
     var active: Bool { busy || listening || stopping }
+    var isFileSession: Bool { sourceFile != nil }
     var usesVoxtral: Bool {
         if preferences.speechModel.localizedCaseInsensitiveContains("voxtral") { return true }
         let configURL = URL(fileURLWithPath: preferences.speechModel).appendingPathComponent("config.json")
@@ -100,36 +102,40 @@ final class AppState: ObservableObject {
         return "Local translation model · used in place"
     }
 
-    func install() {
+    /// Sets up the speech engine. It is a download, not data sharing, so the
+    /// sharing choice does not block it.
+    func install(then completion: (() -> Void)? = nil) {
         guard !installing else { return }
-        guard community.enabled else {
-            error = "Local-only mode disables runtime and model downloads. Supply an offline runtime, or enable online participation under Privacy / sharing."
-            return
-        }
-        installing = true; error = nil; phase = "Setting up local inference…"
+        installing = true; error = nil; phase = "Setting up CaptionFlow (first run only)…"
         Task {
             do {
-                try await WorkerBridge.install(using: preferences.pythonPath) { [weak self] message in
+                try await WorkerBridge.install(preferring: preferences.pythonPath) { [weak self] message in
                     Task { @MainActor in self?.phase = message }
                 }
-                installed = true; phase = "Local inference is ready"
-            } catch { self.error = error.localizedDescription; phase = "Setup needs attention" }
-            installing = false
+                installed = true; phase = "Ready"
+                installing = false
+                completion?()
+            } catch {
+                self.error = "CaptionFlow could not finish setting up. " + error.localizedDescription
+                phase = "Setup needs attention"
+                installing = false
+            }
         }
     }
-    func start() {
+    func start(file: URL? = nil) {
         guard !active, !installing else { return }
         capturePermissionIssue = false
-        if preferences.source == .system && !CGPreflightScreenCaptureAccess() {
+        if file == nil && preferences.source == .system && !CGPreflightScreenCaptureAccess() {
             capturePermissionIssue = true
             let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "CaptionFlow"
             error = "Allow \(appName) in System Settings → Privacy & Security → Screen & System Audio Recording. If its switch is already enabled for an older build, remove and add only the \(appName) entry, then quit and reopen it."
             return
         }
-        guard installed else { inspector = true; tab = "Models"; phase = "Set up local inference to begin"; return }
+        guard installed else { install { [weak self] in self?.start(file: file) }; return }
         if preferences.displayMode != .original && preferences.targets.isEmpty {
             error = "Choose at least one translation language, or display Original only."; return
         }
+        sourceFile = file
         resetPlayback()
         speakers = [:]
         capturedSeconds = 0; audioLevel = 0; sourceEventCount = 0; translationEventCount = 0
@@ -143,7 +149,7 @@ final class AppState: ObservableObject {
                 "type": "configure", "speech_model": preferences.effectiveSpeechModel,
                 "diarization_model": preferences.diarizationModel ?? "",
                 "translation_model": preferences.effectiveTranslationModel, "targets": preferences.displayMode == .original ? [] : preferences.targets,
-                "source_language": preferences.sourceLanguage, "allow_downloads": preferences.allowDownloads && community.enabled,
+                "source_language": preferences.sourceLanguage, "allow_downloads": preferences.allowDownloads,
                 "cache_dir": WorkerBridge.support.appendingPathComponent("models").path,
                 "silence_threshold": preferences.silenceThreshold,
                 "voxtral_dual_delay": preferences.effectiveVoxtralDualDelay,
@@ -166,10 +172,8 @@ final class AppState: ObservableObject {
             }
         case "ready":
             guard !stopping else { return }
-            phase = "Starting audio…"
-            let capture = AudioCapture(); audio = capture
             let id = session; let bridge = worker
-            capture.onAudio = { [weak self, weak bridge] data, level in
+            let onAudio: @Sendable (Data, Float) -> Void = { [weak self, weak bridge] data, level in
                 bridge?.sendAudio(data)
                 DispatchQueue.main.async {
                     guard let self, self.session == id else { return }
@@ -178,6 +182,13 @@ final class AppState: ObservableObject {
                     if Double(level) >= self.preferences.silenceThreshold { self.lastSpeech = Date() }
                 }
             }
+            if let sourceFile {
+                transcribe(sourceFile, onAudio: onAudio)
+                return
+            }
+            phase = "Starting audio…"
+            let capture = AudioCapture(); audio = capture
+            capture.onAudio = onAudio
             capture.onError = { [weak self] message in Task { @MainActor in if self?.session == id, self?.stopping == false { self?.fail(message) } } }
             let source = preferences.source
             captureTask = Task {
@@ -204,11 +215,12 @@ final class AppState: ObservableObject {
             let incomingCaptionID = event["caption_id"] as? String ?? "utterance"
             if incomingCaptionID != captionID { originalPacer.reset() }
             captionID = incomingCaptionID
-            originalDocument.update(event["text"] as? String ?? "", id: captionID,
-                                    revision: next, final: event["final"] as? Bool ?? false)
+            let final = event["final"] as? Bool == true
+            originalDocument.update(event["text"] as? String ?? "", id: captionID, revision: next, final: final)
             startLiveClearTimer()
+            let allowCorrections = event["revisable"] as? Bool == true || (isFileSession && final)
             if let correction = originalStream.update(event["text"] as? String ?? "", id: captionID,
-                                                      allowCorrections: event["revisable"] as? Bool ?? false) {
+                                                      allowCorrections: allowCorrections) {
                 originalRetention.reconcile(correction, preservingWindow: true)
                 originalTokens = preferences.effectiveCaptionFlow == .sentence
                     ? originalStream.displayTokens
@@ -247,6 +259,21 @@ final class AppState: ObservableObject {
             playPendingWords()
         case "error": fail(event["message"] as? String ?? "Local inference failed.")
         default: break
+        }
+    }
+    private func transcribe(_ url: URL, onAudio: @escaping @Sendable (Data, Float) -> Void) {
+        let id = session
+        busy = false; listening = true; phase = "Transcribing audio file…"
+        captureTask = Task {
+            do {
+                try await AudioFileInput.stream(url, onAudio: onAudio)
+                guard session == id, !Task.isCancelled else { return }
+                captureTask = nil
+                finishSession(fileEnded: true)
+            } catch {
+                guard session == id, !Task.isCancelled else { return }
+                fail("Could not transcribe the audio file. " + error.localizedDescription)
+            }
         }
     }
     private func resetPlayback() {
@@ -375,11 +402,11 @@ final class AppState: ObservableObject {
         let wasEnabled = community.enabled
         if wasEnabled {
             alert.messageText = "Disable online participation?"
-            alert.informativeText = "This stops listening, disables downloads, uploads and update checks, and requests deletion of this installation's uploaded reports."
+            alert.informativeText = "This stops listening, disables uploads and update checks, and requests deletion of this installation's uploaded reports."
             alert.addButton(withTitle: "Keep enabled"); alert.addButton(withTitle: "Disable and delete")
         } else {
             alert.messageText = "Share performance data?"
-            alert.informativeText = "Yes enables model downloads, sends hardware specifications and error fingerprints to Ishan's Hetzner service, and checks for signed updates. Audio, captions and translations are never uploaded. Reports expire after 30 days. No keeps all internet access disabled; supply runtime and model files offline. You can change this choice later."
+            alert.informativeText = "Yes sends hardware specifications and error fingerprints to Ishan's Hetzner service and checks for signed updates. Audio, captions and translations are never uploaded. Reports expire after 30 days. Either way, CaptionFlow downloads its speech engine and models when it first needs them. You can change this choice later."
             alert.addButton(withTitle: "No, stay local"); alert.addButton(withTitle: "Yes, participate")
         }
         let handle: (NSApplication.ModalResponse) -> Void = { [self] response in
@@ -399,24 +426,35 @@ final class AppState: ObservableObject {
         else { handle(alert.runModal()) }
     }
     func stop() {
+        finishSession(fileEnded: false)
+    }
+    private func finishSession(fileEnded: Bool) {
         guard !stopping else { return }
         guard let bridge = worker else { return }
         stopping = true; busy = false; listening = false; phase = "Finishing retained captions…"
+        let fileTask = isFileSession ? captureTask : nil
         captureTask?.cancel(); captureTask = nil
         let oldAudio = audio; audio = nil
         let id = session
         stopTask = Task {
+            await fileTask?.value
             await oldAudio?.stop()
             do {
-                try await bridge.finish(timeout: 3)
+                try await bridge.finish(timeout: fileEnded ? 60 : 3)
                 // Events are dispatched to the main queue in protocol order.
                 await withCheckedContinuation { continuation in
                     DispatchQueue.main.async { continuation.resume() }
                 }
                 guard session == id else { return }
-                session = UUID(); worker = nil; stopping = false; stopTask = nil; phase = "Stopped"
+                session = UUID(); worker = nil; stopping = false; stopTask = nil
+                phase = fileEnded ? (revision < 0 ? "No speech detected" : "File transcription complete") : "Stopped"
             } catch {
                 guard session == id else { return }
+                if fileEnded {
+                    stopTask = nil
+                    fail("Could not finish transcribing the audio file. " + error.localizedDescription)
+                    return
+                }
                 bridge.stop(); session = UUID(); worker = nil; stopping = false; stopTask = nil
                 phase = "Stopped · unfinished processing cancelled"
                 community.status = "Stopped after the three-second processing limit. Captions already displayed are kept."
@@ -429,6 +467,7 @@ final class AppState: ObservableObject {
     }
     func showPreview() {
         guard !active else { return }
+        sourceFile = nil
         resetPlayback()
         originalTokens = []; translationTokens = [:]
         originalDocument = LiveCaptionDocument(); translationDocuments = [:]; revision = -1

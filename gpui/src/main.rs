@@ -23,6 +23,7 @@ actions!(
         Quit,
         Close,
         Listen,
+        TranscribeAudioFile,
         Preview,
         Inspector,
         Fullscreen,
@@ -115,10 +116,9 @@ struct CaptionFlow {
     focus: FocusHandle,
     engine: Rc<Engine>,
     state: Value,
-    menu: Option<String>,
-    menu_closed: Option<(String, Instant)>,
-    settings_open: bool,
-    pin_controls: bool,
+    tab: usize,
+    panel: bool,
+    fullscreen_panel: bool,
     bar_hover: bool,
     fullscreen: bool,
     controls_until: Option<Instant>,
@@ -142,10 +142,9 @@ impl CaptionFlow {
             focus,
             engine,
             state,
-            menu: None,
-            menu_closed: None,
-            settings_open: false,
-            pin_controls: false,
+            tab: 0,
+            panel: true,
+            fullscreen_panel: false,
             bar_hover: false,
             fullscreen: false,
             controls_until: None,
@@ -230,9 +229,6 @@ impl CaptionFlow {
             json!({"type":if self.flag("active"){"stop"}else{"start"}}),
             cx,
         );
-        if !self.flag("installed") {
-            self.open_settings(cx);
-        }
     }
     fn update_app(&mut self, cx: &mut Context<Self>) {
         match self.update_status.phase.as_str() {
@@ -316,14 +312,21 @@ impl Render for CaptionFlow {
         let fullscreen = window.is_fullscreen();
         if fullscreen != self.fullscreen {
             self.fullscreen = fullscreen;
-            self.menu = None;
+            self.fullscreen_panel = false;
             self.picker = None;
             self.controls_until = Some(Instant::now() + Duration::from_millis(2500));
         }
         let controls = self.controls_visible();
         self.controls_shown = controls;
         let toolbar = if fullscreen { 0. } else { focus::TOOLBAR };
-        let canvas = self.render_canvas(window, controls, toolbar, cx);
+        let panel = self.panel_visible();
+        let canvas = self.render_canvas(
+            window,
+            controls,
+            toolbar,
+            if panel { focus::PANEL } else { 0. },
+            cx,
+        );
         let toast = self.toast(p, cx);
         div()
             .key_context("CaptionFlow")
@@ -341,32 +344,39 @@ impl Render for CaptionFlow {
             .text_size(px(13.))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.reveal_controls(cx)))
             .on_action(cx.listener(|this, _: &Listen, _, cx| this.listen(cx)))
+            .on_action(cx.listener(|this, _: &TranscribeAudioFile, _, cx| {
+                if !this.flag("active") && !this.flag("installing") {
+                    this.command(json!({"type":"transcribeFile"}), cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &Preview, _, cx| this.command(json!({"type":"preview"}), cx)),
             )
             .on_action(cx.listener(|this, _: &CopyCaptions, _, cx| this.copy(cx)))
-            .on_action(cx.listener(|this, _: &Inspector, _, cx| {
-                this.pin_controls = !this.pin_controls;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &Inspector, _, cx| this.toggle_panel(cx)))
             .on_action(
                 cx.listener(|this, _: &Privacy, _, cx| this.command(json!({"type":"privacy"}), cx)),
             )
-            .on_action(cx.listener(|this, _: &Settings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &Settings, _, cx| this.show_tab(2, cx)))
             .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &Close, _, cx| this.request_quit(cx)))
             .on_action(cx.listener(|this, _: &BackToLive, _, cx| this.back_to_live(None, cx)))
             .on_action(cx.listener(|this, _: &ShowCaptions, _, cx| this.set_layout(false, cx)))
             .on_action(cx.listener(|this, _: &ShowTranscript, _, cx| this.set_layout(true, cx)))
-            .on_action(cx.listener(|this, _: &ShowStyle, _, cx| this.open_menu("style", cx)))
-            .on_action(
-                cx.listener(|this, _: &ShowLanguages, _, cx| this.open_menu("listening", cx)),
-            )
-            .on_action(cx.listener(|this, _: &ShowModels, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &ShowStyle, _, cx| this.show_tab(0, cx)))
+            .on_action(cx.listener(|this, _: &ShowLanguages, _, cx| this.show_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &ShowModels, _, cx| this.show_tab(2, cx)))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| this.update_app(cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.handle_escape(window, cx)))
             .when(!fullscreen, |el| el.child(self.control_bar(p, cx)))
-            .child(div().flex_1().min_h_0().flex().child(canvas))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(canvas)
+                    .when(panel, |el| el.child(self.inspector(p, cx))),
+            )
             .children(toast)
             .when(fullscreen && controls, |el| {
                 el.child(
@@ -380,9 +390,6 @@ impl Render for CaptionFlow {
                         .child(self.control_bar(p, cx)),
                 )
             })
-            .when(self.settings_open, |el| {
-                el.child(self.settings_sheet(p, cx))
-            })
     }
 }
 fn main() {
@@ -395,6 +402,8 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-w", Close, Some("CaptionFlow")),
             KeyBinding::new("cmd-r", Listen, Some("CaptionFlow")),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-o", TranscribeAudioFile, Some("CaptionFlow")),
             KeyBinding::new("cmd-shift-p", Preview, Some("CaptionFlow")),
             KeyBinding::new("cmd-alt-i", Inspector, Some("CaptionFlow")),
             KeyBinding::new("ctrl-cmd-f", Fullscreen, Some("CaptionFlow")),
@@ -404,8 +413,9 @@ fn main() {
             KeyBinding::new("cmd-down", BackToLive, Some("CaptionFlow")),
             KeyBinding::new("cmd-1", ShowCaptions, Some("CaptionFlow")),
             KeyBinding::new("cmd-2", ShowTranscript, Some("CaptionFlow")),
-            KeyBinding::new("cmd-t", ShowStyle, Some("CaptionFlow")),
-            KeyBinding::new("cmd-l", ShowLanguages, Some("CaptionFlow")),
+            KeyBinding::new("cmd-3", ShowStyle, Some("CaptionFlow")),
+            KeyBinding::new("cmd-4", ShowLanguages, Some("CaptionFlow")),
+            KeyBinding::new("cmd-5", ShowModels, Some("CaptionFlow")),
         ]);
         cx.set_menus(vec![
             Menu {
@@ -422,6 +432,8 @@ fn main() {
                 name: "Session".into(),
                 items: vec![
                     MenuItem::action("Start or Stop Listening", Listen),
+                    #[cfg(target_os = "macos")]
+                    MenuItem::action("Transcribe Audio File…", TranscribeAudioFile),
                     MenuItem::action("Preview Appearance", Preview),
                     MenuItem::separator(),
                     MenuItem::action("Copy Captions", CopyCaptions),
@@ -434,11 +446,11 @@ fn main() {
                     MenuItem::action("Captions", ShowCaptions),
                     MenuItem::action("Transcript", ShowTranscript),
                     MenuItem::separator(),
-                    MenuItem::action("Caption Style…", ShowStyle),
-                    MenuItem::action("Input & Language…", ShowLanguages),
-                    MenuItem::action("Models…", ShowModels),
+                    MenuItem::action("Style", ShowStyle),
+                    MenuItem::action("Languages", ShowLanguages),
+                    MenuItem::action("Models", ShowModels),
                     MenuItem::separator(),
-                    MenuItem::action("Keep Controls Visible", Inspector),
+                    MenuItem::action("Show or Hide Settings", Inspector),
                     MenuItem::action("Enter or Exit Full Screen", Fullscreen),
                 ],
             },

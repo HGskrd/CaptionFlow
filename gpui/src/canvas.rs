@@ -98,6 +98,7 @@ impl CaptionFlow {
         window: &Window,
         chrome: bool,
         top_inset: f32,
+        right_inset: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let preferences = self.state["preferences"].clone();
@@ -137,7 +138,7 @@ impl CaptionFlow {
             .unwrap_or(font_size as f64 * 1.3) as f32;
         let linked = data["linked"].as_bool().unwrap_or(false);
         let viewport = window.viewport_size();
-        let width = f32::from(viewport.width).max(1.);
+        let width = (f32::from(viewport.width) - right_inset).max(1.);
         let height = (f32::from(viewport.height) - top_inset).max(1.);
         let padding = (width * 0.065).max(32.);
         let usable = (width - padding * 2.).max(1.);

@@ -467,6 +467,11 @@ def main():
     else:
         os.environ["MLX_AUDIO_CACHE_DIR"] = str(Path(cache_dir) / "converted")
         from mlx_audio.stt.utils import load_model
+        if engine == "voxtral_realtime":
+            import mlx.core as mx
+            # Limit idle Metal buffers across utterances while keeping
+            # model weights and live decoder allocations unrestricted.
+            mx.set_cache_limit(1024 ** 3)
         speech_model = load_model(speech, model_type=engine)
         if engine == "voxtral_realtime":
             prepare_voxtral_model(speech_model)

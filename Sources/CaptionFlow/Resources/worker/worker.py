@@ -59,7 +59,10 @@ def resolve_model(value, cache_dir, allow_downloads):
 
     emit("status", message=("Checking / downloading " if allow_downloads else "Opening cached ") + value + "…")
     try:
-        return snapshot_download(value, cache_dir=cache_dir, local_files_only=not allow_downloads, tqdm_class=DownloadProgress,
+        revision = ("eadbf9119bb7282c88b88d1b5c2472304024982f"
+                    if value == "netprojects/Hy-MT3-1.8B-MLX-4bit" else None)
+        return snapshot_download(value, revision=revision, cache_dir=cache_dir,
+                                 local_files_only=not allow_downloads, tqdm_class=DownloadProgress,
                                  allow_patterns=["*.json", "*.safetensors", "*.npz", "*.model", "*.txt", "*.tiktoken", "*.jinja"])
     except Exception as exc:
         if not allow_downloads:
@@ -69,8 +72,7 @@ def resolve_model(value, cache_dir, allow_downloads):
 
 def translation_messages(model_type, text, language):
     if model_type == "hunyuan_v1_dense":
-        # Hy-MT2 is trained without a system prompt and documents this exact
-        # user-instruction shape for its default translation task.
+        # Hy-MT2 and Hy-MT3 use a single user message for default translation.
         return [{
             "role": "user",
             "content": (

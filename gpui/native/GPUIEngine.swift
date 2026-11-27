@@ -275,10 +275,20 @@ final class GPUIEngine: NSObject {
         if !Preferences.supportsMLX { speechOptions = [option(p.effectiveSpeechModel, "Nemotron · streaming · CPU")] }
         speechOptions += state.models.filter { $0.kind == .speech }.map { option($0.path, "Local · " + $0.name) }
         if !speechOptions.contains(where: { $0["value"] as? String == p.speechModel }) { speechOptions.append(option(p.speechModel, URL(fileURLWithPath: p.speechModel).lastPathComponent + " (saved)")) }
-        var translationOptions = [option(Preferences.hyMT2TranslationModel, "Hy-MT2 1.8B · 4-bit"), option(Preferences.qwen35TwoBTranslationModel, "Qwen 3.5 2B · 4-bit"), option(Preferences.qwen35TranslationModel, "Qwen 3.5 0.8B · 4-bit"), option(Preferences.qwen25TranslationModel, "Qwen 2.5 1.5B · 4-bit")]
-        if !Preferences.supportsMLX { translationOptions = [option(p.effectiveTranslationModel, "Hy-MT2 · GGUF · CPU")] }
-        translationOptions += state.models.filter { $0.kind == .translation }.map { option($0.path, "Local · " + $0.name) }
-        if !translationOptions.contains(where: { $0["value"] as? String == p.translationModel }) { translationOptions.append(option(p.translationModel, URL(fileURLWithPath: p.translationModel).lastPathComponent + " (saved)")) }
+        var translationOptions = [option(p.effectiveTranslationModel, "Hy-MT3 · GGUF · CPU")]
+        if Preferences.supportsMLX {
+            translationOptions = [
+                option(Preferences.hyMT3TranslationModel, "Hy-MT3 1.8B · 4-bit"),
+                option(Preferences.hyMT2TranslationModel, "Hy-MT2 1.8B · 4-bit"),
+                option(Preferences.qwen35TwoBTranslationModel, "Qwen 3.5 2B · 4-bit"),
+                option(Preferences.qwen35TranslationModel, "Qwen 3.5 0.8B · 4-bit"),
+                option(Preferences.qwen25TranslationModel, "Qwen 2.5 1.5B · 4-bit")
+            ]
+            translationOptions += state.models.filter { $0.kind == .translation }.map { option($0.path, "Local · " + $0.name) }
+            if !translationOptions.contains(where: { $0["value"] as? String == p.translationModel }) {
+                translationOptions.append(option(p.translationModel, URL(fileURLWithPath: p.translationModel).lastPathComponent + " (saved)"))
+            }
+        }
         var modelFields = [field("select", "whisperModel", "Speech", p.effectiveSpeechModel, options: speechOptions, disabled: locked || !Preferences.supportsMLX)]
         if state.usesVoxtral {
             modelFields += [field("toggle", "voxtralDualDelay", "Fast draft + corrections", p.effectiveVoxtralDualDelay, disabled: locked),

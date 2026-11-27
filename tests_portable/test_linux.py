@@ -101,7 +101,7 @@ class LinuxTests(unittest.TestCase):
                         stream.addfile(info)
                 models = {}
                 (root / "models").mkdir()
-                for name in ("nemotron", "hy-mt2"):
+                for name in ("nemotron", "hy-mt3"):
                     path = root / "models" / (name + ".gguf")
                     path.write_bytes(name.encode())
                     models[name] = {"repo": "test", "revision": "test", "file": path.name,
@@ -112,13 +112,22 @@ class LinuxTests(unittest.TestCase):
                      patch.object(runtime_assets, "MODELS", models), patch("urllib.request.urlopen") as network:
                     config = runtime_assets.install(root, backend, progress=lambda _: None, allow_network=False)
                     network.assert_not_called()
+                    self.assertEqual(json.loads((root / "configuration.json").read_text()), config)
+                    model = Path(config["translation_model"])
+                    self.assertEqual(model.name, models["hy-mt3"]["file"])
+                    legacy = model.rename(model.with_name(runtime_assets.LEGACY_TRANSLATION["file"]))
+                    messages = []
+                    with patch.dict(runtime_assets.LEGACY_TRANSLATION, {"sha256": runtime_assets.sha256(legacy)}):
+                        fallback = runtime_assets.install(root, backend, progress=messages.append, allow_network=False)
+                    self.assertEqual(Path(fallback["translation_model"]), legacy)
+                    self.assertTrue(any("Using cached Hy-MT2" in message for message in messages))
+                    network.assert_not_called()
                 self.assertEqual(config["native_backend"], backend)
                 self.assertEqual(config["gpu"], -1 if backend == "cpu" else 0)
                 self.assertTrue(os.access(config["llama_server"], os.X_OK))
                 sdk = Path(config["native_sdk"])
                 self.assertTrue((sdk / "lib/libggml.so").is_symlink())
                 self.assertEqual((sdk / "lib/libggml.so").read_bytes(), b"ELF")
-                self.assertEqual(json.loads((root / "configuration.json").read_text()), config)
 
     def test_desktop_exec_escapes_paths_and_field_codes(self):
         self.assertEqual(setup_linux.desktop_quote('/home/a/My App/start.sh'), '"/home/a/My App/start.sh"')

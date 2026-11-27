@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix=f'captionflow-install-{args.arch}-') as 
         input=samples, env=environment)
     configuration = {
         'type': 'configure', 'speech_model': 'mlx-community/whisper-small-mlx' if args.arch == 'arm64' else 'nvidia/nemotron-3.5-asr-streaming-0.6b',
-        'translation_model': 'mlx-community/Qwen2.5-1.5B-Instruct-4bit' if args.arch == 'arm64' else 'tencent/Hy-MT2-1.8B-GGUF',
+        'translation_model': 'netprojects/Hy-MT3-1.8B-MLX-4bit' if args.arch == 'arm64' else 'tencent/Hy-MT3-1.8B-GGUF',
         'targets': ['French'], 'source_language': 'en', 'cache_dir': str(args.cache.resolve()),
         'allow_downloads': False, 'silence_threshold': 0.008,
     }
@@ -88,7 +88,9 @@ with tempfile.TemporaryDirectory(prefix=f'captionflow-install-{args.arch}-') as 
     sources = [event for event in events if event['type'] == 'source' and event.get('final')]
     translations = [event for event in events if event['type'] == 'translation' and event.get('final')]
     assert sources and 'train' in sources[-1]['text'].lower() and 'morning' in sources[-1]['text'].lower(), events
-    assert translations and 'train' in translations[-1]['text'].lower(), events
+    assert translations and all(word in translations[-1]['text'].lower() for word in ('train', 'demain', 'matin')), events
+    if args.arch == 'x86_64':
+        assert not any('Using cached Hy-MT2' in event.get('message', '') for event in events), events
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
     report = {'architecture': args.arch, 'version': info['CFBundleShortVersionString'], 'minimum_macos': expected_minimum,
               'dmg_verified': True, 'finder_layout_verified': True, 'relocated_signature_verified': True,

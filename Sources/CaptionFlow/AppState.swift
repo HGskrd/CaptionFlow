@@ -86,9 +86,12 @@ final class AppState: ObservableObject {
         }
     }
     var translationModelNote: String {
-        if !Preferences.supportsMLX { return "Hy-MT2 · CPU · translates completed phrases" }
+        if !Preferences.supportsMLX { return "Hy-MT3 · CPU · translates completed phrases" }
+        if preferences.translationModel == Preferences.hyMT3TranslationModel {
+            return "Hy-MT3 · about 1 GB · translation-specific · 102 languages"
+        }
         if preferences.translationModel == Preferences.hyMT2TranslationModel {
-            return "Hy-MT2 · about 1.02 GB · translation-specific · 33 languages"
+            return "Hy-MT2 · about 1.02 GB · translation-specific · 38 languages"
         }
         if preferences.translationModel == Preferences.qwen35TwoBTranslationModel {
             return "Qwen 3.5 · about 1.7 GB · larger model · partial revisions decode fresh"

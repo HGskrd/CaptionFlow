@@ -38,12 +38,16 @@ MODELS = {
         "file": "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
         "sha256": "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1",
     },
-    "hy-mt2": {
-        "repo": "tencent/Hy-MT2-1.8B-GGUF",
-        "revision": "a0c709d9fac510f2c807aa3af52872340dc37a4a",
-        "file": "Hy-MT2-1.8B-Q4_K_M.gguf",
-        "sha256": "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
+    "hy-mt3": {
+        "repo": "tencent/Hy-MT3-1.8B-GGUF",
+        "revision": "02969629feae5b30a9c084179517a5de188f8862",
+        "file": "Hy-MT3-1.8B-Q4_K_M.gguf",
+        "sha256": "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
     },
+}
+LEGACY_TRANSLATION = {
+    "file": "Hy-MT2-1.8B-Q4_K_M.gguf",
+    "sha256": "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
 }
 
 
@@ -142,10 +146,18 @@ def install(root, backend, translation=True, progress=print, allow_network=True,
                        root / "downloads" / name, NEMO_HASHES[key], progress, allow_network)
     sdk = extract(archive, root / "runtimes" / f"nemo-{key}")
     selected_models = {}
-    for identity in ((["nemotron"] if speech == "nemotron" else []) + (["hy-mt2"] if translation else [])):
+    for identity in ((["nemotron"] if speech == "nemotron" else []) + (["hy-mt3"] if translation else [])):
         spec = MODELS[identity]
-        path = download(f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{spec['file']}",
-                        root / "models" / spec["file"], spec["sha256"], progress, allow_network)
+        try:
+            path = download(f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{spec['file']}",
+                            root / "models" / spec["file"], spec["sha256"], progress, allow_network)
+        except PermissionError:
+            if identity != "hy-mt3" or allow_network:
+                raise
+            path = root / "models" / LEGACY_TRANSLATION["file"]
+            if not path.is_file() or sha256(path) != LEGACY_TRANSLATION["sha256"]:
+                raise
+            progress("Using cached Hy-MT2 translation model in local-only mode…")
         selected_models[identity] = str(path)
     if speech != "nemotron":
         from small_models import install_model
@@ -175,7 +187,7 @@ def install(root, backend, translation=True, progress=print, allow_network=True,
             for pattern in ("msvcp140*.dll", "vcruntime140*.dll", "concrt140.dll", "vcomp140.dll"):
                 for runtime in (sdk / "bin").glob(pattern):
                     shutil.copy2(runtime, binaries[0].parent / runtime.name)
-        config.update(translation_model=selected_models["hy-mt2"], llama_server=str(binaries[0]))
+        config.update(translation_model=selected_models["hy-mt3"], llama_server=str(binaries[0]))
     (root / "configuration.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     progress(f"Ready: {root / 'configuration.json'}")
     return config

@@ -33,7 +33,7 @@ Signing does not guarantee an immediate SmartScreen reputation pass. [Microsoft'
 
 Speaker detection is optional. With Nemotron selected, enable the pinned ~107 MB Nemotron-3-Diarization companion or choose a compatible local Sortformer GGUF. It runs as a separate session-long stream; confident speaker labels color the corresponding source and translation rows consistently. Ambiguous overlapping turns stay neutral. A lagging or unavailable sidecar leaves captions running. The model downloads only during an authorized setup; other engines keep their normal caption colors.
 
-Translation choices follow the [Hy-MT2 language list](https://huggingface.co/tencent/Hy-MT2-1.8B#supported-languages); the Mac inspector also accepts a custom language name. Translation accuracy and latency depend on the selected model and hardware. Each additional target needs inference work.
+Translation choices follow the [Hy-MT3 language list](https://github.com/Tencent-Hunyuan/Hy-MT3#supported-languages). For Hy-MT3, Apple Silicon uses a pinned [1.8B MLX 4-bit conversion](https://huggingface.co/netprojects/Hy-MT3-1.8B-MLX-4bit) and Intel Mac, Windows and Linux use Tencent's [1.8B Q4_K_M GGUF](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF). Each additional target needs inference work. Local-only GGUF setup can still use a verified cached Hy-MT2 file when the Hy-MT3 weights are missing.
 
 ## Linux preview
 

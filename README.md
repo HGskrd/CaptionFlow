@@ -10,6 +10,8 @@ Linux (Arch/EndeavourOS): download the **[PKGBUILD](https://github.com/HGskrd/Ca
 
 Choose your audio source, spoken language, and any number of translation targets in Settings. Each target has its own caption lane. Settings opens by default in windowed mode. In full screen, open it from the View menu. Stop interrupts processing, and model loading shows its current stage and elapsed time.
 
+Hy-MT3 1.8B translates locally into 102 languages and dialects. On Apple Silicon, choose **Settings → Models → Translation → Hy-MT3** if you already have a saved model choice. On Windows and Linux, run **Download / verify models** to upgrade an existing setup. Intel Macs fetch the GGUF on first use when downloads are enabled.
+
 On macOS, choose **Session → Transcribe Audio File…** (⌘O) to caption a recording on-device at playback speed with your current language and model settings. Captioning stops at the end of the file. Press ⌘R to stop early.
 
 Updates are managed inside the app: download the changed app, worker, or runtime components, then **Restart to update**. Unchanged runtimes and cached models are reused. Signed manifests and checksums are verified before replacing the installation; the previous installation is retained for recovery. Update checks require online participation.

@@ -20,6 +20,8 @@ final class RuntimeArchitectureTests: XCTestCase {
 
     func testRuntimeConfigurationMatchesAppArchitecture() {
         var preferences = Preferences()
+        XCTAssertEqual(preferences.effectiveTranslationModel, Preferences.supportsMLX
+            ? Preferences.hyMT3TranslationModel : Preferences.hyMT3GGUFTranslationModel)
         preferences.speechModel = "saved-mlx-speech"
         preferences.translationModel = "saved-mlx-translation"
         #if arch(arm64)
@@ -29,7 +31,7 @@ final class RuntimeArchitectureTests: XCTestCase {
         #else
         XCTAssertFalse(Preferences.supportsMLX)
         XCTAssertEqual(preferences.effectiveSpeechModel, Preferences.nemotronSpeechModel)
-        XCTAssertEqual(preferences.effectiveTranslationModel, "tencent/Hy-MT2-1.8B-GGUF")
+        XCTAssertEqual(preferences.effectiveTranslationModel, Preferences.hyMT3GGUFTranslationModel)
         XCTAssertTrue(WorkerBridge.runtime.path.hasSuffix("runtime-x86_64"))
         #endif
     }

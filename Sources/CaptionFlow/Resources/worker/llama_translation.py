@@ -3,6 +3,7 @@ import atexit
 import collections
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import socket
@@ -13,6 +14,7 @@ import urllib.error
 import urllib.request
 
 from caption_core import visible_words
+from runtime_assets import MODELS
 
 
 class LlamaTranslator:
@@ -20,6 +22,11 @@ class LlamaTranslator:
         self.emit = emit
         self.messages = message_builder
         self.model_type = configuration.get("translation_model_type", "hunyuan_v1_dense")
+        self.sampling = {"temperature": 0}
+        if Path(configuration["translation_model"]).name == MODELS["hy-mt3"]["file"]:
+            # Tencent's 1.8B GGUF settings, with a fixed seed for repeatable captions.
+            self.sampling = {"temperature": 0.7, "top_p": 0.6, "top_k": 20,
+                             "repeat_penalty": 1.05, "seed": 42}
         self.process = None
         self.job_handle = None
         self.logs = collections.deque(maxlen=40)
@@ -115,8 +122,8 @@ class LlamaTranslator:
 
     def translate(self, text, language, source_language, revision, caption_id):
         messages = self.messages(self.model_type, text, language)
-        request = {"model": "captionflow", "messages": messages, "temperature": 0,
-                   "max_tokens": 160, "stream": True, "cache_prompt": True}
+        request = {"model": "captionflow", "messages": messages,
+                   "max_tokens": 160, "stream": True, "cache_prompt": True, **self.sampling}
         output = ""; last = ""
         with self.request("/v1/chat/completions", request) as response:
             for raw in response:

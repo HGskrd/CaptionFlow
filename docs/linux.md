@@ -1,7 +1,7 @@
 # CaptionFlow Linux x86_64 preview — Arch and EndeavourOS
 
-The Linux release uses the same GPUI interface and v0.4.7 speech/translation
-engine as Windows and macOS. Nemotron recognition and Hy-MT2 translation support
+The Linux build uses the same GPUI interface as Windows and macOS.
+Nemotron recognition and Hy-MT3 translation support
 CPU and Vulkan without CUDA. The optional Phonon backend is not included in this
 Linux preview. Microphone, default-output monitor and mixed capture use PulseAudio
 or PipeWire-Pulse, with the shared audio mixer and echo cancellation.
@@ -81,7 +81,7 @@ sample captions, append `--smoke-test` to the launcher command.
 Choose online participation in the app to authorize model downloads and opt-in
 diagnostics. Declining keeps app networking disabled. No audio or caption text is
 uploaded. Select the compute backend and choose model setup, then start listening.
-For offline operation, supply the pinned Nemotron Q8_0 and Hy-MT2 Q4_K_M GGUF
+For offline operation, supply the pinned Nemotron Q8_0 and Hy-MT3 Q4_K_M GGUF
 files in `${XDG_DATA_HOME:-~/.local/share}/captionflow/models` before model setup.
 All model/runtime files are checksummed.
 

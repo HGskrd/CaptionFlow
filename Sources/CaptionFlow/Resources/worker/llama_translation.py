@@ -35,6 +35,7 @@ class LlamaTranslator:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
+        self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         command = [configuration["llama_server"], "--model", configuration["translation_model"],
                    "--host", "127.0.0.1", "--port", str(port), "--api-key", self.secret,
                    "--alias", "captionflow", "--ctx-size", "2048", "--parallel", "1",
@@ -118,7 +119,7 @@ class LlamaTranslator:
     def request(self, endpoint, value=None, timeout=120):
         headers = {"Authorization": "Bearer " + self.secret, "Content-Type": "application/json"}
         data = json.dumps(value).encode() if value is not None else None
-        return urllib.request.urlopen(urllib.request.Request(self.url + endpoint, data=data, headers=headers), timeout=timeout)
+        return self.http.open(urllib.request.Request(self.url + endpoint, data=data, headers=headers), timeout=timeout)
 
     def translate(self, text, language, source_language, revision, caption_id):
         messages = self.messages(self.model_type, text, language)

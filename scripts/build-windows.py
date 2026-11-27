@@ -47,7 +47,7 @@ def verify_windows_dependencies(wheels):
         raise ValueError('CUDA dependency in Windows payload')
 
 
-def build(output, offline_models=False):
+def build(output, offline_models=False, stage_only=False):
     staging = ROOT / 'dist/windows-staging/CaptionFlow'
     downloads = ROOT / 'dist/windows-downloads'; downloads.mkdir(parents=True, exist_ok=True)
     if staging.exists(): shutil.rmtree(staging)
@@ -120,6 +120,8 @@ def build(output, offline_models=False):
     (staging / 'README.txt').write_text('CaptionFlow Windows x64 preview\n\nExtract the entire ZIP before opening Start CaptionFlow.cmd. No Python or CUDA installation is required. A current Vulkan-capable graphics driver is required for GPU mode. Choose CPU if Vulkan is unavailable.\n\nFirst launch asks whether to participate online. No means no internet access: supply the pinned models offline, then click Download / verify models to configure cached files. Yes permits downloads, diagnostic metrics and signed update checks. No audio or transcript uploads.\n\nClick Download / verify models, then Start listening. Choose Microphone + call audio for a single mixed transcription stream. Speaker echo cancellation is enabled; headphones are recommended for the first test. Windows hardware capture and GPU performance still need validation on your machine.\n\nClick Start / resume benchmark. Choose Until I stop, Quick (5 minutes), 30 minutes or Overnight (8 hours). Setup and CPU fallback are automatic. Stop saves partial results; matching runs resume. Failed profiles are skipped. Keep the laptop plugged in with its lid open. Export diagnostics / results creates a ZIP for asynchronous troubleshooting. Keep portable/data when moving to a new release.\n\nInstaller startup and automated audio tests run on Windows CI. Physical device and driver behavior require testing. Third-party licenses are included in the embedded Python, wheels and runtime archives.\n')
     lock_path.write_text(json.dumps(lock, indent=2) + '\n')
     (staging / 'dependency-sha256.json').write_text(json.dumps(lock, indent=2))
+    if stage_only:
+        return
     output = Path(output).resolve(); output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=3) as bundle:
         for path in sorted(staging.rglob('*')):
@@ -131,4 +133,5 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',default=str(ROOT/'dist/CaptionFlow-Windows-x64.zip'))
     parser.add_argument('--offline-models',action='store_true')
-    args=parser.parse_args(); build(args.output,args.offline_models)
+    parser.add_argument('--stage-only', action='store_true')
+    args=parser.parse_args(); build(args.output,args.offline_models,args.stage_only)

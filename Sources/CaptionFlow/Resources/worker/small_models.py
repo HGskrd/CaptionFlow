@@ -1,5 +1,6 @@
 """Pinned compact speech checkpoints; no upstream download or telemetry clients."""
 from pathlib import Path
+import shutil
 import os
 
 NEMOTRON = "nvidia/nemotron-3.5-asr-streaming-0.6b"
@@ -25,11 +26,20 @@ SPEECH_MODELS = {
 }
 
 
-def install_model(identity, cache, progress=print, allow_network=False):
-    from runtime_assets import download
+def install_model(identity, cache, progress=print, allow_network=False, source=None):
+    from runtime_assets import download, sha256
     spec = SPEECH_MODELS[identity]
     root = Path(cache) / (identity + "-" + spec["revision"])
     for name, checksum in spec["files"].items():
+        if source is not None:
+            packaged = source / root.name / name
+            if not packaged.is_file() or sha256(packaged) != checksum:
+                raise ValueError(f"Bundled {identity} file is missing or damaged: {name}")
+            target = root / name
+            if not target.is_file() or sha256(target) != checksum:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(packaged, target)
+            continue
         download(f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{name}",
                  root / name, checksum, progress, allow_network)
     return str(root)

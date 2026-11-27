@@ -17,7 +17,7 @@ from PySide6.QtGui import QFont, QFontMetricsF, QIcon
 from PySide6.QtWidgets import QApplication
 from app import Window
 from caption_display import CaptionPane
-from common import WORKER_DIR, default_data_directory, seed_bundled_data
+from common import ROOT, OFFLINE_BUNDLE, WORKER_DIR, default_data_directory, hidden_process, seed_bundled_data
 LANGUAGES = json.loads((WORKER_DIR / "languages.json").read_text())
 from transcript_scroll import Span, anchor_at, position_for
 
@@ -32,7 +32,7 @@ class Backend(Window):
         self.activity_started = time.monotonic()
         self.last_source_at = 0
         self.backlog = 0
-        self.notice = "Ready to listen"
+        self.notice = "Offline edition · verify bundled models before first use" if OFFLINE_BUNDLE else "Ready to listen"
         self.failure_message = ""
         self.width = 720
         self.height = 280
@@ -187,10 +187,11 @@ class Backend(Window):
         def setup():
             # The GPUI entry point bypasses the old windowed launcher, so seed
             # its bundled SDK archives here before any offline setup attempt.
-            seed_bundled_data(self.data)
-            config = install(self.data, backend, progress=progress, allow_network=self.feedback.allowed, speech=speech)
+            if not OFFLINE_BUNDLE:
+                seed_bundled_data(self.data)
+            config = install(self.data, backend, progress=progress, allow_network=self.feedback.allowed, speech=speech, bundle=OFFLINE_BUNDLE)
             if speech == 'nemotron' and self.extra.get('diarizationModel'):
-                resolve_model(self.extra['diarizationModel'], self.data/'models', self.feedback.allowed, progress)
+                resolve_model(self.extra['diarizationModel'], (OFFLINE_BUNDLE or self.data)/'models', self.feedback.allowed, progress)
             doctor(config)
             destination.write_text(json.dumps(config, indent=2), encoding='utf-8')
             self.signals.status.emit('Models and runtime are ready')
@@ -199,7 +200,12 @@ class Backend(Window):
     def configuration(self):
         config = super().configuration()
         config['targets'] = [] if self.extra['displayMode'] == 'Original' else self.extra['targets']
-        if self.speech.currentData() == 'nemotron': config['diarization_model'] = self.extra.get('diarizationModel', '')
+        if self.speech.currentData() == 'nemotron':
+            model = self.extra.get('diarizationModel', '')
+            if OFFLINE_BUNDLE and model:
+                from diarization import resolve_model
+                model = resolve_model(model, OFFLINE_BUNDLE/'models', False, self.status)
+            config['diarization_model'] = model
         return config
 
     def change_display(self):
@@ -324,7 +330,7 @@ class Backend(Window):
                     section('Translate into', [field(lang,lang,lang in self.extra['targets'],kind='target',disabled=running) for lang in sorted(set(LANGUAGES+self.extra['targets']))] + [field('language','Add another language…','',kind='edit',disabled=running)])]
         models = [section('Models', [field('speech','Speech',self.speech.currentData(),choices(self.speech),disabled=running),
                    field('backend','Compute / translation',self.backend.currentText(),choices(self.backend),disabled=running),
-                   field('install','Download / verify models','',kind='action',disabled=running),
+                   field('install','Verify bundled models' if OFFLINE_BUNDLE else 'Download / verify models','',kind='action',disabled=running),
                    field('enableDiarization','Enable speaker detection (~107 MB)','',kind='action',disabled=running or self.speech.currentData()!='nemotron' or bool(self.extra.get('diarizationModel'))),
                    field('diarizationModel','Speaker detection model…',Path(self.extra.get('diarizationModel','')).name or 'None',kind='edit',disabled=running or self.speech.currentData()!='nemotron'),
                    field('clearDiarization','Disable speaker detection','',kind='action',disabled=running or not self.extra.get('diarizationModel'))])]
@@ -352,7 +358,17 @@ def main():
     wire.reconfigure(encoding="utf-8", line_buffering=True)
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout = sys.stderr
-    data = default_data_directory() if sys.platform.startswith('linux') else Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'CaptionFlow'
+    if OFFLINE_BUNDLE:
+        from subprocess import run
+        powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        result = run([str(powershell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                      '-File', str(ROOT/'offline-firewall.ps1'), '-Action', 'Verify'],
+                     capture_output=True, text=True, timeout=60, **hidden_process())
+        if result.returncode:
+            wire.write(json.dumps({'error': 'CaptionFlow Offline requires its Windows Firewall rules. Repair the offline installation.', 'shutdownComplete': True}) + '\n')
+            print(result.stderr or result.stdout, file=sys.stderr)
+            return
+    data = default_data_directory() if sys.platform.startswith('linux') else Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / ('CaptionFlow Offline' if OFFLINE_BUNDLE else 'CaptionFlow')
     app = QApplication(sys.argv[:1]); app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / 'resources/CaptionFlow.ico')))
     backend = Backend(data)

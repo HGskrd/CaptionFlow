@@ -13,6 +13,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER_DIR = ROOT / "Sources/CaptionFlow/Resources/worker"
+WINDOWS_OFFLINE = os.name == "nt" and (ROOT / "offline-edition").is_file()
+OFFLINE_BUNDLE = ROOT / "portable/data" if WINDOWS_OFFLINE else None
 sys.path.insert(0, str(WORKER_DIR))
 
 

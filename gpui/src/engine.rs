@@ -119,9 +119,11 @@ mod portable {
                 }
                 let mut state = receiver.lock().unwrap();
                 let value = state.get_or_insert_with(|| json!({}));
-                value["error"] = json!(
-                    "The caption engine stopped. Restart CaptionFlow; diagnostics are in CaptionFlow-engine.log."
-                );
+                if value["error"].as_str().is_none_or(str::is_empty) {
+                    value["error"] = json!(
+                        "The caption engine stopped. Restart CaptionFlow; diagnostics are in CaptionFlow-engine.log."
+                    );
+                }
                 value["shutdownComplete"] = json!(true);
             });
             Ok(Self {

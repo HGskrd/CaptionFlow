@@ -1,6 +1,6 @@
 # Windows downloads
 
-Both installers install the same complete CaptionFlow app and use the same
+The normal and all-in-one installers install the same complete CaptionFlow app and use the same
 Windows **Installed apps** uninstall entry.
 
 - **Normal — `CaptionFlow-Setup.exe`:** a small online installer. It downloads the
@@ -15,7 +15,7 @@ Speech/translation weights are selected separately in the app. Supply the pinned
 weights offline or authorize model downloads. All-in-one means bundled code and
 runtimes; it does not include every model or graphics-vendor drivers.
 
-Both installers install per user without requesting administrator access. The
+The normal and all-in-one installers install per user without requesting administrator access. The
 normal installer runs its verified payload from a temporary directory; it does
 not leave a second application or uninstaller. Uninstall removes the application,
 shortcuts and registration while preserving user models and preferences.
@@ -36,3 +36,23 @@ path before publishing the normal installer.
 Acceptance covers identical installed files, both GPUI previews, bundled code
 imports and native archive hashes, offline Phonon inference, checksum rejection,
 uninstall cleanup and preservation of user data.
+
+## Windows x64 offline kit
+
+Run **Windows installer** with **offline** enabled and download the verified
+`CaptionFlow-Windows-x64-offline` Actions artifact. Extract it on the target
+machine and keep `models` alongside `CaptionFlow-Setup-Offline.exe`. The kit
+contains Hy-MT3, Nemotron, Phonon, optional Nemotron speaker detection, and the
+CPU and Vulkan runtimes.
+
+Setup needs administrator access to set application-specific Windows Firewall
+rules. It creates a separate **CaptionFlow Offline** entry in Start and uses
+`%LOCALAPPDATA%\CaptionFlow Offline` for preferences and logs. With the app
+open, select **Models → Verify bundled models**. CPU is selected initially.
+After switching compute or speech models, verify that profile before listening.
+
+Downloads, uploads, and automatic updates are disabled. Windows Firewall blocks
+non-loopback connections for the installed programs. The translation server
+binds to IPv4 loopback and the client connects directly. Windows Firewall must
+remain enabled and apply the installed rules. Managed computers may need an
+administrator to allow the policy. Install future offline kits manually.

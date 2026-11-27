@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QPlainTextEdit, QFileDialog, QSpinBox, QMessageBox, QCheckBox)
-from common import ROOT, WorkerSession, doctor, hardware, redact, compute_backends, default_data_directory, seed_bundled_data
+from common import ROOT, OFFLINE_BUNDLE, WorkerSession, doctor, hardware, redact, compute_backends, default_data_directory, seed_bundled_data
 from runtime_assets import install
 from feedback import Feedback, VERSION
 from caption_display import CaptionPane, MODES, load_settings
@@ -32,7 +32,7 @@ class Window(QMainWindow):
     def __init__(self, data, smoke_test=False):
         super().__init__()
         self.data = Path(data).resolve(); self.data.mkdir(parents=True, exist_ok=True)
-        self.feedback = Feedback(self.data)
+        self.feedback = Feedback(self.data, offline=OFFLINE_BUNDLE is not None)
         self.release = None
         self.signals = Signals()
         self.signals.event.connect(self.receive)
@@ -52,6 +52,8 @@ class Window(QMainWindow):
         models.addStretch()
         controls = QHBoxLayout(); layout.addLayout(controls)
         self.backend = QComboBox(); self.backend.addItems(compute_backends())
+        if OFFLINE_BUNDLE:
+            self.backend.setCurrentText("CPU")
         controls.addWidget(QLabel("Compute / translation")); controls.addWidget(self.backend)
         self.setup = QPushButton("Download / verify models"); self.setup.clicked.connect(self.install_models); controls.addWidget(self.setup)
         self.input = QComboBox()
@@ -152,6 +154,9 @@ class Window(QMainWindow):
             self.sync_feedback()
 
     def change_consent(self):
+        if OFFLINE_BUNDLE:
+            self.status("CaptionFlow Offline uses local models. Downloads, sharing and automatic updates are disabled.")
+            return
         if self.feedback.allowed:
             if QMessageBox.question(self, "Disable sharing?", "Disable all internet access and delete this installation's uploaded reports?", defaultButton=QMessageBox.No) == QMessageBox.Yes:
                 try: self.feedback.revoke()
@@ -203,7 +208,8 @@ class Window(QMainWindow):
     def configuration(self):
         path = self.config_path()
         if not path.exists():
-            raise RuntimeError("Download / verify models for the selected compute backend first.")
+            raise RuntimeError("Verify bundled models for the selected compute backend first." if OFFLINE_BUNDLE
+                               else "Download / verify models for the selected compute backend first.")
         config = json.loads(path.read_text(encoding="utf-8"))
         config["source_language"] = {"French": "fr", "English": "en", "Auto": "auto"}[self.source.currentText()]
         config["targets"] = [] if self.target.currentText() == "Off" else [self.target.currentText()]
@@ -247,8 +253,9 @@ class Window(QMainWindow):
         backend = self.backend.currentText().lower(); destination = self.config_path()
         speech = self.speech.currentData()
         def setup():
-            seed_bundled_data(self.data)
-            config = install(self.data, backend, progress=self.signals.status.emit, allow_network=self.feedback.allowed, speech=speech)
+            if not OFFLINE_BUNDLE:
+                seed_bundled_data(self.data)
+            config = install(self.data, backend, progress=self.signals.status.emit, allow_network=self.feedback.allowed, speech=speech, bundle=OFFLINE_BUNDLE)
             evidence = doctor(config)
             destination.write_text(json.dumps(config, indent=2), encoding="utf-8")
             (self.data / f"doctor-{backend}-{speech}.json").write_text(json.dumps(evidence, indent=2))
@@ -373,7 +380,7 @@ class Window(QMainWindow):
                         if self.cancelled.is_set(): raise InterruptedError("Setup paused; downloads can resume")
                         self.signals.status.emit(message)
                     config = install(self.data, candidate, progress=setup_progress,
-                                     allow_network=self.feedback.allowed, speech=speech)
+                                     allow_network=self.feedback.allowed, speech=speech, bundle=OFFLINE_BUNDLE)
                     self.config_path(candidate, speech).write_text(json.dumps(config, indent=2))
                 except Exception as exc:
                     self.signals.status.emit(f"{candidate} setup failed: {redact(exc)}. Trying the next backend.")

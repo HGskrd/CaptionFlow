@@ -133,26 +133,41 @@ def platform_key():
     return f"{system}-{arch}"
 
 
-def install(root, backend, translation=True, progress=print, allow_network=True, speech="nemotron"):
+def windows_llama_dependencies(server, sdk):
+    # llama's ZIP expects MSVC redistributables already supplied by the NeMo SDK.
+    for pattern in ("msvcp140*.dll", "vcruntime140*.dll", "concrt140.dll", "vcomp140.dll"):
+        for runtime in (sdk / "bin").glob(pattern):
+            shutil.copy2(runtime, server.parent / runtime.name)
+
+
+def install(root, backend, translation=True, progress=print, allow_network=True, speech="nemotron", bundle=None):
     if speech not in ("nemotron", "phonon"):
         raise ValueError("Unknown speech model: " + speech)
     root = Path(root).expanduser().resolve()
     key = f"{platform_key()}-{backend}"
     if key not in NEMO_HASHES:
         raise ValueError(f"No pinned CUDA-free NeMo runtime for {key}")
-    extension = "zip" if key.startswith("windows") else "tar.gz"
-    name = f"nemo-speech-{NEMO_VERSION}-{key}.{extension}"
-    archive = download(f"https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v{NEMO_VERSION}/{name}",
-                       root / "downloads" / name, NEMO_HASHES[key], progress, allow_network)
-    sdk = extract(archive, root / "runtimes" / f"nemo-{key}")
+    model_root = bundle / "models" if bundle else root / "models"
+    if bundle:
+        if allow_network or not key.startswith("windows-"):
+            raise ValueError("A Windows offline bundle requires offline setup")
+        sdk = bundle / "runtimes" / f"nemo-{key}"
+        if not (sdk / ".complete").is_file():
+            raise FileNotFoundError("Bundled NeMo runtime is missing. Repair CaptionFlow Offline.")
+    else:
+        extension = "zip" if key.startswith("windows") else "tar.gz"
+        name = f"nemo-speech-{NEMO_VERSION}-{key}.{extension}"
+        archive = download(f"https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v{NEMO_VERSION}/{name}",
+                           root / "downloads" / name, NEMO_HASHES[key], progress, allow_network)
+        sdk = extract(archive, root / "runtimes" / f"nemo-{key}")
     selected_models = {}
     for identity in ((["nemotron"] if speech == "nemotron" else []) + (["hy-mt3"] if translation else [])):
         spec = MODELS[identity]
         try:
             path = download(f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{spec['file']}",
-                            root / "models" / spec["file"], spec["sha256"], progress, allow_network)
+                            model_root / spec["file"], spec["sha256"], progress, allow_network)
         except PermissionError:
-            if identity != "hy-mt3" or allow_network:
+            if identity != "hy-mt3" or allow_network or bundle:
                 raise
             path = root / "models" / LEGACY_TRANSLATION["file"]
             if not path.is_file() or sha256(path) != LEGACY_TRANSLATION["sha256"]:
@@ -161,7 +176,8 @@ def install(root, backend, translation=True, progress=print, allow_network=True,
         selected_models[identity] = str(path)
     if speech != "nemotron":
         from small_models import install_model
-        selected_models[speech] = install_model(speech, root / "models", progress, allow_network)
+        selected_models[speech] = install_model(speech, root / "models", progress, allow_network,
+                                                 source=model_root if bundle else None)
     config = {"type": "configure", "speech_backend": "nemo" if speech == "nemotron" else speech + "_cpu", "native_backend": backend,
               "native_sdk": str(sdk), "speech_model": selected_models[speech],
               "gpu": -1 if backend == "cpu" else 0, "nemotron_right_context": 3,
@@ -173,20 +189,19 @@ def install(root, backend, translation=True, progress=print, allow_network=True,
         llama_key = platform_key() if platform_key() == "macos-aarch64" else key
         if llama_key not in LLAMA_ASSETS:
             raise ValueError(f"No pinned translation runtime for {llama_key}; ASR-only setup is available")
-        suffix, checksum = LLAMA_ASSETS[llama_key]
-        name = f"llama-{LLAMA_TAG}-bin-{suffix}"
-        archive = download(f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/{name}",
-                           root / "downloads" / name, checksum, progress, allow_network)
-        llama = extract(archive, root / "runtimes" / f"llama-{llama_key}")
+        if bundle:
+            llama = bundle / "runtimes" / f"llama-{llama_key}"
+        else:
+            suffix, checksum = LLAMA_ASSETS[llama_key]
+            name = f"llama-{LLAMA_TAG}-bin-{suffix}"
+            archive = download(f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/{name}",
+                               root / "downloads" / name, checksum, progress, allow_network)
+            llama = extract(archive, root / "runtimes" / f"llama-{llama_key}")
         binaries = list(llama.rglob("llama-server.exe" if os.name == "nt" else "llama-server"))
-        if not binaries:
-            raise RuntimeError("Pinned llama release contains no llama-server")
-        if os.name == "nt":
-            # llama's ZIP expects the MSVC runtime. Reuse the redistributables
-            # bundled by the pinned NeMo SDK, beside the executable for DLL lookup.
-            for pattern in ("msvcp140*.dll", "vcruntime140*.dll", "concrt140.dll", "vcomp140.dll"):
-                for runtime in (sdk / "bin").glob(pattern):
-                    shutil.copy2(runtime, binaries[0].parent / runtime.name)
+        if len(binaries) != 1:
+            raise RuntimeError("Expected one llama-server in the pinned runtime")
+        if os.name == "nt" and not bundle:
+            windows_llama_dependencies(binaries[0], sdk)
         config.update(translation_model=selected_models["hy-mt3"], llama_server=str(binaries[0]))
     (root / "configuration.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     progress(f"Ready: {root / 'configuration.json'}")

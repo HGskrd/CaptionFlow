@@ -30,14 +30,16 @@ def public_report(value):
 
 
 class Feedback:
-    def __init__(self, directory):
+    def __init__(self, directory, offline=False):
         self.directory = Path(directory)
+        self.offline = offline
         self.path = self.directory / "network-consent.json"
         self.lock = threading.RLock()
-        self.state = json.loads(self.path.read_text()) if self.path.exists() else {"consent": None}
+        self.state = ({"consent": False} if offline else
+                      json.loads(self.path.read_text()) if self.path.exists() else {"consent": None})
 
     @property
-    def allowed(self): return self.state.get("consent") is True
+    def allowed(self): return not self.offline and self.state.get("consent") is True
 
     def save(self):
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -48,6 +50,8 @@ class Feedback:
 
     def consent(self, enabled):
         with self.lock:
+            if self.offline:
+                raise PermissionError("Online participation is unavailable in CaptionFlow Offline.")
             self.state["consent"] = bool(enabled)
             self.state["consent_version"] = 1
             self.save()

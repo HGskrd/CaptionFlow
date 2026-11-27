@@ -45,14 +45,14 @@ machine and keep `models` alongside `CaptionFlow-Setup-Offline.exe`. The kit
 contains Hy-MT3, Nemotron, Phonon, optional Nemotron speaker detection, and the
 CPU and Vulkan runtimes.
 
-Setup needs administrator access to set application-specific Windows Firewall
-rules. It creates a separate **CaptionFlow Offline** entry in Start and uses
-`%LOCALAPPDATA%\CaptionFlow Offline` for preferences and logs. With the app
-open, select **Models → Verify bundled models**. CPU is selected initially.
-After switching compute or speech models, verify that profile before listening.
+Setup runs under a standard Windows account and installs the app under
+`%LOCALAPPDATA%\Programs\CaptionFlow Offline`. Its preferences and logs
+live under `%LOCALAPPDATA%\CaptionFlow Offline`. Open **CaptionFlow Offline**
+from Start and select **Models → Verify bundled models**. CPU is selected
+initially. Verify the selected profile after switching compute or speech models.
 
-Downloads, uploads, and automatic updates are disabled. Windows Firewall blocks
-non-loopback connections for the installed programs. The translation server
-binds to IPv4 loopback and the client connects directly. Windows Firewall must
-remain enabled and apply the installed rules. Managed computers may need an
-administrator to allow the policy. Install future offline kits manually.
+The speech and translation processes run in a per-user Windows AppContainer
+with no network capabilities. CaptionFlow communicates with those processes
+through local pipes. The desktop app
+handles audio input and display locally. Model downloads, uploads and
+automatic updates are disabled. Install future offline kits manually.

@@ -1,6 +1,5 @@
 """Pinned compact speech checkpoints; no upstream download or telemetry clients."""
 from pathlib import Path
-import shutil
 import os
 
 NEMOTRON = "nvidia/nemotron-3.5-asr-streaming-0.6b"
@@ -26,20 +25,11 @@ SPEECH_MODELS = {
 }
 
 
-def install_model(identity, cache, progress=print, allow_network=False, source=None):
-    from runtime_assets import download, sha256
+def install_model(identity, cache, progress=print, allow_network=False):
+    from runtime_assets import download
     spec = SPEECH_MODELS[identity]
     root = Path(cache) / (identity + "-" + spec["revision"])
     for name, checksum in spec["files"].items():
-        if source is not None:
-            packaged = source / root.name / name
-            if not packaged.is_file() or sha256(packaged) != checksum:
-                raise ValueError(f"Bundled {identity} file is missing or damaged: {name}")
-            target = root / name
-            if not target.is_file() or sha256(target) != checksum:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(packaged, target)
-            continue
         download(f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{name}",
                  root / name, checksum, progress, allow_network)
     return str(root)
@@ -54,7 +44,7 @@ def cpu_runtime_check():
 
 class CompactCPU:
     """In-memory Phonon CPU inference using the Apache-licensed runtime."""
-    def __init__(self, identity, path):
+    def __init__(self, identity, path, scratch=None):
         import importlib.metadata
         from runtime_assets import sha256
         cpu_runtime_check()
@@ -71,10 +61,12 @@ class CompactCPU:
             from fermion._speech.fetch import _unpack
             from fermion._speech.engine_phonon2_cpu import load
             root = Path(path)
-            unpacked = root / "cpu"
+            unpacked = (Path(scratch) / root.name if scratch else root) / "cpu"
             container = unpacked / "model.fermion"
             expected = "17cb62d08e751a41819eb779db089aa7ac4eb2bab433ba5c2991d8cbd3cfefb9"
             if not container.is_file() or sha256(container) != expected or not (unpacked / "config.json").is_file():
+                if scratch:
+                    unpacked.parent.mkdir(parents=True, exist_ok=True)
                 _unpack(root / "phonon-2.5.bps.tar.zst", unpacked)
             if sha256(container) != expected:
                 raise ValueError("Phonon container checksum mismatch")

@@ -441,6 +441,11 @@ def main():
     configuration = json.loads(sys.stdin.readline())
     if configuration.get("type") != "configure":
         raise ValueError("Expected a configuration message.")
+    if configuration.get("isolated_windows"):
+        from tempfile import gettempdir
+        from local_translation import require_appcontainer
+        require_appcontainer()
+        configuration["inference_scratch"] = str(Path(gettempdir()) / "captionflow")
     allow = configuration.get("allow_downloads", False)
     if not allow:
         os.environ["HF_HUB_OFFLINE"] = "1"
@@ -461,7 +466,8 @@ def main():
                                       right_context=int(configuration.get("nemotron_right_context", 3)))
     elif compact_cpu:
         from small_models import CompactCPU
-        speech_model = CompactCPU(engine.removesuffix("_cpu"), speech)
+        scratch = configuration.get("inference_scratch")
+        speech_model = CompactCPU(engine.removesuffix("_cpu"), speech, scratch=scratch)
     elif engine == "whisper":
         import mlx.core as mx
         from mlx_whisper.transcribe import ModelHolder
@@ -494,10 +500,14 @@ def main():
     inbox = AudioInbox(float(configuration.get("silence_threshold", 0.008)), streaming=native or engine == "voxtral_realtime", observer=diarization.feed if diarization else None)
     translations = None
     if targets:
-        if configuration.get("translation_backend") == "llama":
-            from llama_translation import LlamaTranslator
+        backend = configuration.get("translation_backend")
+        if backend in {"llama", "llama_local"}:
+            if backend == "llama_local":
+                from local_translation import LocalTranslator as Translator
+            else:
+                from llama_translation import LlamaTranslator as Translator
             translation_path = configuration["translation_model"]
-            factory = lambda _: LlamaTranslator(configuration, emit, translation_messages)
+            factory = lambda _: Translator(configuration, emit, translation_messages)
         else:
             translation_path = resolve_model(configuration["translation_model"], cache_dir, allow)
             factory = PrefixTranslator

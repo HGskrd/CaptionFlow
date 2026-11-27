@@ -14,9 +14,9 @@ Unicode true
 !define MUI_UNICON "../portable/resources/CaptionFlow.ico"
 !ifdef OFFLINE
   !define PRODUCT "CaptionFlow Offline"
-  !define REGROOT HKLM
-  InstallDir "$PROGRAMFILES64\CaptionFlow Offline"
-  RequestExecutionLevel admin
+  !define REGROOT HKCU
+  InstallDir "$LOCALAPPDATA\Programs\CaptionFlow Offline"
+  RequestExecutionLevel user
 !else
   !define PRODUCT "CaptionFlow"
   !define REGROOT HKCU
@@ -52,12 +52,7 @@ Function .onInit
     MessageBox MB_ICONSTOP "CaptionFlow requires 64-bit Windows."
     Abort
   ${EndIf}
-!ifdef OFFLINE
-  SetShellVarContext all
-  SetRegView 64
-!else
   SetShellVarContext current
-!endif
 FunctionEnd
 
 !ifndef OFFLINE
@@ -81,11 +76,11 @@ Section "${PRODUCT}"
   CopyFiles /SILENT "$EXEDIR\models" "$INSTDIR\portable\data"
   IfErrors offlineFailed
   IfFileExists "$INSTDIR\portable\data\models\*.*" 0 offlineFailed
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\offline-firewall.ps1" -Action Install'
+  nsExec::ExecToLog '"$INSTDIR\CaptionFlowIsolate.exe" --grant "$INSTDIR"'
   Pop $0
   StrCmp $0 "0" offlineReady
   offlineFailed:
-    MessageBox MB_ICONSTOP "Offline setup failed. Check available disk space and Windows Firewall policy, then rerun this installer." /SD IDOK
+    MessageBox MB_ICONSTOP "Offline setup failed. Check available disk space and whether your Windows policy allows AppContainer, then rerun this installer." /SD IDOK
     SetErrorLevel 1
     Quit
   offlineReady:
@@ -107,20 +102,15 @@ Section "${PRODUCT}"
 SectionEnd
 
 Section "Uninstall"
-!ifdef OFFLINE
-  SetShellVarContext all
-  SetRegView 64
-!else
   SetShellVarContext current
-!endif
 !ifdef OFFLINE
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\offline-firewall.ps1" -Action Remove'
+  nsExec::ExecToLog '"$INSTDIR\CaptionFlowIsolate.exe" --remove'
   Pop $0
   StrCmp $0 "0" +4
-    MessageBox MB_ICONSTOP "Could not remove CaptionFlow Offline firewall rules. Rerun the uninstaller as an administrator." /SD IDOK
+    MessageBox MB_ICONSTOP "Could not remove the CaptionFlow Offline inference profile. Close CaptionFlow and retry." /SD IDOK
     SetErrorLevel 1
     Quit
-  Delete "$INSTDIR\offline-firewall.ps1"
+  Delete "$INSTDIR\CaptionFlowIsolate.exe"
   Delete "$INSTDIR\offline-edition"
 !endif
   Delete "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk"

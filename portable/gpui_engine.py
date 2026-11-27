@@ -17,7 +17,7 @@ from PySide6.QtGui import QFont, QFontMetricsF, QIcon
 from PySide6.QtWidgets import QApplication
 from app import Window
 from caption_display import CaptionPane
-from common import ROOT, OFFLINE_BUNDLE, WORKER_DIR, default_data_directory, hidden_process, seed_bundled_data
+from common import OFFLINE_BUNDLE, WORKER_DIR, default_data_directory, seed_bundled_data
 LANGUAGES = json.loads((WORKER_DIR / "languages.json").read_text())
 from transcript_scroll import Span, anchor_at, position_for
 
@@ -358,16 +358,6 @@ def main():
     wire.reconfigure(encoding="utf-8", line_buffering=True)
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout = sys.stderr
-    if OFFLINE_BUNDLE:
-        from subprocess import run
-        powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-        result = run([str(powershell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-                      '-File', str(ROOT/'offline-firewall.ps1'), '-Action', 'Verify'],
-                     capture_output=True, text=True, timeout=60, **hidden_process())
-        if result.returncode:
-            wire.write(json.dumps({'error': 'CaptionFlow Offline requires its Windows Firewall rules. Repair the offline installation.', 'shutdownComplete': True}) + '\n')
-            print(result.stderr or result.stdout, file=sys.stderr)
-            return
     data = default_data_directory() if sys.platform.startswith('linux') else Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / ('CaptionFlow Offline' if OFFLINE_BUNDLE else 'CaptionFlow')
     app = QApplication(sys.argv[:1]); app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / 'resources/CaptionFlow.ico')))

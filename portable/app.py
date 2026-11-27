@@ -211,6 +211,8 @@ class Window(QMainWindow):
             raise RuntimeError("Verify bundled models for the selected compute backend first." if OFFLINE_BUNDLE
                                else "Download / verify models for the selected compute backend first.")
         config = json.loads(path.read_text(encoding="utf-8"))
+        if OFFLINE_BUNDLE and config.get("translation_backend") != "llama_local":
+            raise RuntimeError("Verify bundled models again for this offline edition.")
         config["source_language"] = {"French": "fr", "English": "en", "Auto": "auto"}[self.source.currentText()]
         config["targets"] = [] if self.target.currentText() == "Off" else [self.target.currentText()]
         return config

@@ -95,15 +95,45 @@ def hardware():
     return info
 
 
+def inference_command(command):
+    if not OFFLINE_BUNDLE:
+        return command
+    launcher = ROOT / "CaptionFlowIsolate.exe"
+    if not launcher.is_file():
+        raise RuntimeError("The offline inference launcher is missing. Reinstall CaptionFlow Offline.")
+    return [str(launcher), *command]
+
+
+def inference_environment():
+    if not OFFLINE_BUNDLE:
+        return os.environ.copy()
+    # CreateProcess needs the user's profile variables to locate the
+    # AppContainer. Windows redirects its file locations for the child.
+    # Deliberately omit proxy settings, tokens and the user's executable path.
+    return {name: os.environ[name] for name in (
+        "SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+        "TEMP", "TMP", "HOMEDRIVE", "HOMEPATH", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"
+    ) if name in os.environ}
+
+
 def doctor(config):
     if config.get("speech_backend") in {"phonon_cpu"}:
-        from small_models import cpu_runtime_check
-        return {"requested": "cpu", "placement": "explicit_cpu", **cpu_runtime_check()}
+        if OFFLINE_BUNDLE:
+            check = "import json; from small_models import cpu_runtime_check; print(json.dumps(cpu_runtime_check()))"
+            result = subprocess.run(inference_command([sys.executable, "-B", "-c", check]),
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=60, check=True, env=inference_environment(), **hidden_process())
+            details = json.loads(result.stdout)
+        else:
+            from small_models import cpu_runtime_check
+            details = cpu_runtime_check()
+        return {"requested": "cpu", "placement": "explicit_cpu", **details}
     if config.get("speech_backend") != "nemo":
         return {"requested": "mlx", "placement": "not_probed"}
     binary = Path(config["native_sdk"]) / "bin" / ("nemo-speech.exe" if os.name == "nt" else "nemo-speech")
-    result = subprocess.run([str(binary), "doctor", "--json"], capture_output=True, text=True,
-                            timeout=30, check=True, **hidden_process())
+    result = subprocess.run(inference_command([str(binary), "doctor", "--json"]), stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=30, check=True, env=inference_environment(),
+                            **hidden_process())
     raw = json.loads(result.stdout)
     backend = config.get("native_backend", "cpu")
     features = raw.get("features", {})
@@ -131,14 +161,16 @@ class WorkerSession:
         self.callback = callback
         self.waiting_ready = True
         self.lock = threading.Lock()
-        self.process = subprocess.Popen([sys.executable, "-u", str(WORKER_DIR / "worker.py")],
+        self.process = subprocess.Popen(inference_command([sys.executable, "-u", str(WORKER_DIR / "worker.py")]),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1"}, **hidden_process())
+            env={**inference_environment(), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
+                 "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1"}, **hidden_process())
         self.readers = [threading.Thread(target=self._read, daemon=True),
                         threading.Thread(target=self._logs, daemon=True)]
         for thread in self.readers:
             thread.start()
-        self.send({**config, "type": "configure", "allow_downloads": False})
+        self.send({**config, "type": "configure", "allow_downloads": False,
+                   "isolated_windows": bool(OFFLINE_BUNDLE)})
 
     def _read(self):
         try:

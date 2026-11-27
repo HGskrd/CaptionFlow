@@ -176,8 +176,7 @@ def install(root, backend, translation=True, progress=print, allow_network=True,
         selected_models[identity] = str(path)
     if speech != "nemotron":
         from small_models import install_model
-        selected_models[speech] = install_model(speech, root / "models", progress, allow_network,
-                                                 source=model_root if bundle else None)
+        selected_models[speech] = install_model(speech, model_root, progress, allow_network)
     config = {"type": "configure", "speech_backend": "nemo" if speech == "nemotron" else speech + "_cpu", "native_backend": backend,
               "native_sdk": str(sdk), "speech_model": selected_models[speech],
               "gpu": -1 if backend == "cpu" else 0, "nemotron_right_context": 3,
@@ -190,19 +189,23 @@ def install(root, backend, translation=True, progress=print, allow_network=True,
         if llama_key not in LLAMA_ASSETS:
             raise ValueError(f"No pinned translation runtime for {llama_key}; ASR-only setup is available")
         if bundle:
-            llama = bundle / "runtimes" / f"llama-{llama_key}"
+            libraries = list((bundle / "runtimes" / f"llama-{llama_key}").rglob("caption_llama.dll"))
+            if len(libraries) != 1:
+                raise RuntimeError("The offline translation library is missing. Reinstall CaptionFlow Offline.")
+            config.update(translation_backend="llama_local", translation_library=str(libraries[0]))
         else:
             suffix, checksum = LLAMA_ASSETS[llama_key]
             name = f"llama-{LLAMA_TAG}-bin-{suffix}"
             archive = download(f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/{name}",
                                root / "downloads" / name, checksum, progress, allow_network)
             llama = extract(archive, root / "runtimes" / f"llama-{llama_key}")
-        binaries = list(llama.rglob("llama-server.exe" if os.name == "nt" else "llama-server"))
-        if len(binaries) != 1:
-            raise RuntimeError("Expected one llama-server in the pinned runtime")
-        if os.name == "nt" and not bundle:
-            windows_llama_dependencies(binaries[0], sdk)
-        config.update(translation_model=selected_models["hy-mt3"], llama_server=str(binaries[0]))
+            binaries = list(llama.rglob("llama-server.exe" if os.name == "nt" else "llama-server"))
+            if len(binaries) != 1:
+                raise RuntimeError("Expected one llama-server in the pinned runtime")
+            if os.name == "nt":
+                windows_llama_dependencies(binaries[0], sdk)
+            config["llama_server"] = str(binaries[0])
+        config["translation_model"] = selected_models["hy-mt3"]
     (root / "configuration.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     progress(f"Ready: {root / 'configuration.json'}")
     return config

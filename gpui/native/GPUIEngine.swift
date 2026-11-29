@@ -344,7 +344,16 @@ import SwiftUI
 private enum ColorBridge { static func color(_ value: NSColor) -> Color { Color(nsColor: value) } }
 
 @_cdecl("captionflow_initialize") @MainActor
-public func captionflowInitialize() { if engine == nil { engine = GPUIEngine() } }
+public func captionflowInitialize(_ transcriptEvent: @escaping @convention(c) (UnsafePointer<CChar>) -> Void) {
+    guard engine == nil else { return }
+    let instance = GPUIEngine()
+    instance.state.onTranscriptEvent = { event in
+        guard let data = try? JSONSerialization.data(withJSONObject: event),
+              let text = String(data: data, encoding: .utf8) else { return }
+        text.withCString { transcriptEvent($0) }
+    }
+    engine = instance
+}
 
 @_cdecl("captionflow_command") @MainActor
 public func captionflowCommand(_ json: UnsafePointer<CChar>) {

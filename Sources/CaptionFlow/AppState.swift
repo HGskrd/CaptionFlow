@@ -56,6 +56,7 @@ final class AppState: ObservableObject {
     private var captureTask: Task<Void, Never>?
     private var stopTask: Task<Void, Never>?
     private var session = UUID()
+    var onTranscriptEvent: (([String: Any]) -> Void)?
     private var revision = -1
     private var captionID = ""
     private var originalStream = ProgressiveCaption()
@@ -142,7 +143,20 @@ final class AppState: ObservableObject {
         error = nil; originalTokens = []; translationTokens = [:]; revision = -1
         busy = true; phase = "Loading local models…"; session = UUID()
         let id = session; let bridge = WorkerBridge(); worker = bridge
-        bridge.onEvent = { [weak self] event in DispatchQueue.main.async { guard self?.session == id else { return }; self?.receive(event) } }
+        if let onTranscriptEvent {
+            let source = file.map { $0.lastPathComponent } ?? preferences.source.rawValue
+            let date = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short)
+            onTranscriptEvent(["type": "begin", "source": source, "date": date])
+        }
+        bridge.onEvent = { [weak self] event in
+            DispatchQueue.main.async {
+                guard let self, self.session == id else { return }
+                if let type = event["type"] as? String, type == "source" || type == "translation" {
+                    self.onTranscriptEvent?(event)
+                }
+                self.receive(event)
+            }
+        }
         bridge.onExit = { [weak self] message in DispatchQueue.main.async { guard let self, self.session == id, self.active, !self.stopping else { return }; self.fail(message) } }
         do {
             try bridge.start(configuration: [
@@ -384,6 +398,7 @@ final class AppState: ObservableObject {
     }
     private func fail(_ message: String) {
         session = UUID(); captureTask?.cancel(); captureTask = nil
+        if worker != nil { onTranscriptEvent?(["type": "end"]) }
         worker?.stop(); worker = nil
         let oldAudio = audio; audio = nil
         busy = false; listening = false; stopping = false
@@ -446,6 +461,7 @@ final class AppState: ObservableObject {
                     DispatchQueue.main.async { continuation.resume() }
                 }
                 guard session == id else { return }
+                onTranscriptEvent?(["type": "end"])
                 session = UUID(); worker = nil; stopping = false; stopTask = nil
                 phase = fileEnded ? (revision < 0 ? "No speech detected" : "File transcription complete") : "Stopped"
             } catch {
@@ -455,6 +471,7 @@ final class AppState: ObservableObject {
                     fail("Could not finish transcribing the audio file. " + error.localizedDescription)
                     return
                 }
+                onTranscriptEvent?(["type": "end"])
                 bridge.stop(); session = UUID(); worker = nil; stopping = false; stopTask = nil
                 phase = "Stopped · unfinished processing cancelled"
                 community.status = "Stopped after the three-second processing limit. Captions already displayed are kept."

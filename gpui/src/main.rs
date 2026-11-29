@@ -4,6 +4,8 @@ mod captions;
 mod controls;
 mod engine;
 mod focus;
+mod history;
+mod history_view;
 mod updater;
 use engine::Engine;
 use gpui::{
@@ -28,6 +30,7 @@ actions!(
         Inspector,
         Fullscreen,
         CopyCaptions,
+        ShowHistory,
         Privacy,
         Settings,
         Escape,
@@ -127,7 +130,9 @@ struct CaptionFlow {
     picker: Option<String>,
     picker_closed: Option<(String, Instant)>,
     quitting: bool,
-    copied: bool,
+    copied_until: Option<Instant>,
+    history_version: u64,
+    history_view: Option<history_view::HistoryView>,
     presentation: canvas::PresentationState,
     updates: updater::Updates,
     update_status: updater::Status,
@@ -153,7 +158,9 @@ impl CaptionFlow {
             picker: None,
             picker_closed: None,
             quitting: false,
-            copied: false,
+            copied_until: None,
+            history_version: history::HISTORY.lock().unwrap().version,
+            history_view: None,
             presentation: Default::default(),
             updates: updater::Updates::new(),
             update_status: Default::default(),
@@ -168,16 +175,23 @@ impl CaptionFlow {
                     .await;
                 let keep = this
                     .update(cx, |this, cx| {
-                        if let Some(state) = this.engine.poll() {
-                            if state["original"] != this.state["original"]
-                                || state["translations"] != this.state["translations"]
-                            {
-                                this.copied = false;
-                            }
-                            if this.state != state {
-                                this.state = state;
-                                cx.notify();
-                            }
+                        if let Some(state) = this.engine.poll()
+                            && this.state != state
+                        {
+                            this.state = state;
+                            cx.notify();
+                        }
+                        let history_version = history::HISTORY.lock().unwrap().version;
+                        if this.history_version != history_version {
+                            this.history_version = history_version;
+                            cx.notify();
+                        }
+                        if this
+                            .copied_until
+                            .is_some_and(|until| Instant::now() >= until)
+                        {
+                            this.copied_until = None;
+                            cx.notify();
                         }
                         if this.controls_shown != this.controls_visible() {
                             cx.notify();
@@ -225,10 +239,11 @@ impl CaptionFlow {
         if self.flag("stopping") || self.flag("installing") {
             return;
         }
-        self.command(
-            json!({"type":if self.flag("active"){"stop"}else{"start"}}),
-            cx,
-        );
+        let active = self.flag("active");
+        if !active {
+            self.history_view = None;
+        }
+        self.command(json!({"type": if active { "stop" } else { "start" }}), cx);
     }
     fn update_app(&mut self, cx: &mut Context<Self>) {
         match self.update_status.phase.as_str() {
@@ -246,25 +261,60 @@ impl CaptionFlow {
         self.quitting = true;
         self.command(json!({"type":"shutdown"}), cx);
     }
+    fn can_copy(&self) -> bool {
+        history::HISTORY.lock().unwrap().has_text()
+            || self.state["original"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+            || self.state["translations"]
+                .as_object()
+                .is_some_and(|translations| {
+                    translations
+                        .values()
+                        .any(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()))
+                })
+    }
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let p = &self.state["preferences"];
-        let mut lanes = Vec::new();
-        if p["displayMode"] != "Translation" {
-            lanes.push(self.state["original"].as_str().unwrap_or("").to_owned());
+        if let Some(view) = &mut self.history_view {
+            view.copy_original(cx);
+            return;
         }
-        if p["displayMode"] != "Original" {
-            for language in p["targets"].as_array().into_iter().flatten() {
-                lanes.push(
-                    self.state["translations"][language.as_str().unwrap_or("")]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned(),
-                );
+        let transcript = history::HISTORY.lock().unwrap().current();
+        let preferences = &self.state["preferences"];
+        let mut lanes = Vec::new();
+        if preferences["displayMode"] != "Translation" {
+            lanes.push(match &transcript {
+                Some(transcript) => transcript.original.as_str(),
+                None => self.state["original"].as_str().unwrap_or(""),
+            });
+        }
+        if preferences["displayMode"] != "Original" {
+            for language in preferences["targets"].as_array().into_iter().flatten() {
+                let language = language.as_str().unwrap_or("");
+                lanes.push(match &transcript {
+                    Some(transcript) => transcript
+                        .translations
+                        .get(language)
+                        .map_or("", String::as_str),
+                    None => self.state["translations"][language].as_str().unwrap_or(""),
+                });
             }
         }
+        lanes.retain(|lane| !lane.trim().is_empty());
+        if lanes.is_empty() {
+            return;
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(lanes.join("\n\n")));
-        self.copied = true;
+        self.copied_until = Some(Instant::now() + Duration::from_secs(2));
         cx.notify();
+    }
+
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        if !self.flag("active") {
+            history::HISTORY.lock().unwrap().clear_current();
+            self.history_view = None;
+        }
+        self.command(json!({"type":"preview"}), cx);
     }
     fn button(
         id: impl Into<gpui::ElementId>,
@@ -319,14 +369,19 @@ impl Render for CaptionFlow {
         let controls = self.controls_visible();
         self.controls_shown = controls;
         let toolbar = if fullscreen { 0. } else { focus::TOOLBAR };
-        let panel = self.panel_visible();
-        let canvas = self.render_canvas(
-            window,
-            controls,
-            toolbar,
-            if panel { focus::PANEL } else { 0. },
-            cx,
-        );
+        let panel = self.history_view.is_none() && self.panel_visible();
+        let content = if self.history_view.is_some() {
+            self.render_history(p, cx).into_any_element()
+        } else {
+            self.render_canvas(
+                window,
+                controls,
+                toolbar,
+                if panel { focus::PANEL } else { 0. },
+                cx,
+            )
+            .into_any_element()
+        };
         let toast = self.toast(p, cx);
         div()
             .key_context("CaptionFlow")
@@ -349,10 +404,9 @@ impl Render for CaptionFlow {
                     this.command(json!({"type":"transcribeFile"}), cx);
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &Preview, _, cx| this.command(json!({"type":"preview"}), cx)),
-            )
+            .on_action(cx.listener(|this, _: &Preview, _, cx| this.preview(cx)))
             .on_action(cx.listener(|this, _: &CopyCaptions, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
             .on_action(cx.listener(|this, _: &Inspector, _, cx| this.toggle_panel(cx)))
             .on_action(
                 cx.listener(|this, _: &Privacy, _, cx| this.command(json!({"type":"privacy"}), cx)),
@@ -360,7 +414,13 @@ impl Render for CaptionFlow {
             .on_action(cx.listener(|this, _: &Settings, _, cx| this.show_tab(2, cx)))
             .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &Close, _, cx| this.request_quit(cx)))
-            .on_action(cx.listener(|this, _: &BackToLive, _, cx| this.back_to_live(None, cx)))
+            .on_action(cx.listener(|this, _: &BackToLive, _, cx| {
+                if this.history_view.take().is_some() {
+                    cx.notify();
+                } else {
+                    this.back_to_live(None, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ShowCaptions, _, cx| this.set_layout(false, cx)))
             .on_action(cx.listener(|this, _: &ShowTranscript, _, cx| this.set_layout(true, cx)))
             .on_action(cx.listener(|this, _: &ShowStyle, _, cx| this.show_tab(0, cx)))
@@ -374,7 +434,7 @@ impl Render for CaptionFlow {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(canvas)
+                    .child(content)
                     .when(panel, |el| el.child(self.inspector(p, cx))),
             )
             .children(toast)
@@ -408,6 +468,7 @@ fn main() {
             KeyBinding::new("cmd-alt-i", Inspector, Some("CaptionFlow")),
             KeyBinding::new("ctrl-cmd-f", Fullscreen, Some("CaptionFlow")),
             KeyBinding::new("cmd-shift-c", CopyCaptions, Some("CaptionFlow")),
+            KeyBinding::new("cmd-shift-h", ShowHistory, Some("CaptionFlow")),
             KeyBinding::new("cmd-,", Settings, Some("CaptionFlow")),
             KeyBinding::new("escape", Escape, Some("CaptionFlow")),
             KeyBinding::new("cmd-down", BackToLive, Some("CaptionFlow")),
@@ -436,7 +497,8 @@ fn main() {
                     MenuItem::action("Transcribe Audio File…", TranscribeAudioFile),
                     MenuItem::action("Preview Appearance", Preview),
                     MenuItem::separator(),
-                    MenuItem::action("Copy Captions", CopyCaptions),
+                    MenuItem::action("Copy Transcript", CopyCaptions),
+                    MenuItem::action("Transcript History", ShowHistory),
                     MenuItem::action("Back to Live", BackToLive),
                 ],
             },

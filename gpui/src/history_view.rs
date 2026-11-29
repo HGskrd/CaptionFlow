@@ -1,0 +1,242 @@
+use crate::{
+    CaptionFlow, Palette,
+    history::{HISTORY, Summary, Transcript},
+};
+use gpui::{
+    ClipboardItem, Context, FontWeight, ParentElement, SharedString, Styled, div, prelude::*, px,
+};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(crate) struct HistoryView {
+    selection: Option<(Summary, Arc<Transcript>)>,
+    copied: Option<String>,
+    error: Option<String>,
+}
+
+impl HistoryView {
+    fn select(&mut self, summary: Summary) {
+        self.selection = None;
+        self.copied = None;
+        self.error = None;
+        match HISTORY.lock().unwrap().open(&summary) {
+            Ok(transcript) => self.selection = Some((summary, transcript)),
+            Err(error) => self.error = Some(format!("Could not read transcript. {error}")),
+        }
+    }
+
+    fn copy(&mut self, language: Option<&str>, cx: &mut Context<CaptionFlow>) {
+        let Some((_, transcript)) = &self.selection else {
+            return;
+        };
+        let text = match language {
+            Some(language) => transcript.translations.get(language).map(String::as_str),
+            None => Some(transcript.original.as_str()),
+        };
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+            self.copied = Some(language.unwrap_or("").to_owned());
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy_original(&mut self, cx: &mut Context<CaptionFlow>) {
+        let Some((_, transcript)) = &self.selection else {
+            return;
+        };
+        if transcript.original.is_empty() {
+            let language = transcript.translations.keys().next().cloned();
+            self.copy(language.as_deref(), cx);
+        } else {
+            self.copy(None, cx);
+        }
+    }
+
+    fn lane(
+        &self,
+        language: Option<&str>,
+        text: &str,
+        p: Palette,
+        cx: &mut Context<CaptionFlow>,
+    ) -> gpui::Div {
+        let key = language.unwrap_or("");
+        let copied = self.copied.as_deref() == Some(key);
+        let language = language.map(str::to_owned);
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(language.clone().unwrap_or_else(|| "Original".to_owned())),
+                    )
+                    .child(
+                        CaptionFlow::button(
+                            SharedString::from(format!("copy-history-{key}")),
+                            if copied { "Copied" } else { "Copy" },
+                            false,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(view) = &mut this.history_view {
+                                view.copy(language.as_deref(), cx);
+                            }
+                        })),
+                    ),
+            )
+            .children(text.lines().map(|line| div().child(line.to_owned())))
+    }
+}
+
+impl CaptionFlow {
+    pub(crate) fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        if self.history_view.take().is_none() {
+            let latest = HISTORY.lock().unwrap().entries.first().cloned();
+            let mut view = HistoryView::default();
+            if let Some(summary) = latest {
+                view.select(summary);
+            }
+            self.picker = None;
+            self.history_view = Some(view);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_history(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.history_view.as_ref().expect("history is open");
+        let (entries, error) = {
+            let history = HISTORY.lock().unwrap();
+            (history.entries.clone(), history.error.clone())
+        };
+        let has_entries = !entries.is_empty();
+        let selected = view.selection.as_ref().map(|(summary, _)| &summary.id);
+        let sidebar = div()
+            .id("history-list")
+            .w(px(285.))
+            .min_h_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .border_r_1()
+            .border_color(p.line)
+            .bg(p.panel)
+            .overflow_y_scroll()
+            .children(entries.into_iter().enumerate().map(|(index, summary)| {
+                div()
+                    .id(("history-entry", index))
+                    .flex_none()
+                    .rounded_md()
+                    .p_3()
+                    .cursor_pointer()
+                    .bg(if selected == Some(&summary.id) {
+                        p.control_on
+                    } else {
+                        p.card
+                    })
+                    .hover(move |style| style.bg(p.control_on))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(summary.source.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(p.muted)
+                            .text_size(px(12.))
+                            .child(summary.date.clone()),
+                    )
+                    .child(div().mt_1().truncate().child(summary.preview.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(view) = &mut this.history_view {
+                            view.select(summary.clone());
+                            cx.notify();
+                        }
+                    }))
+            }));
+        let detail = if let Some((summary, transcript)) = &view.selection {
+            div()
+                .id(SharedString::from(format!(
+                    "history-transcript-{}",
+                    summary.id
+                )))
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .p_6()
+                .when(!transcript.original.is_empty(), |element| {
+                    element.child(view.lane(None, &transcript.original, p, cx))
+                })
+                .children(
+                    transcript
+                        .translations
+                        .iter()
+                        .map(|(language, text)| view.lane(Some(language), text, p, cx)),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .p_6()
+                .text_color(p.muted)
+                .child(if has_entries {
+                    "Choose a session to read or copy its transcript."
+                } else {
+                    "Transcripts appear here after you stop listening."
+                })
+                .into_any_element()
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Transcript History"),
+                    )
+                    .child(
+                        Self::button("close-history", "Back to live", false, false, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
+                    ),
+            )
+            .when_some(view.error.clone().or(error), |element, error| {
+                element.child(div().px_4().py_2().text_color(p.muted).child(error))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(has_entries, |element| element.child(sidebar))
+                    .child(detail),
+            )
+    }
+}

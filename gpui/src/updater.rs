@@ -413,7 +413,7 @@ impl Updates {
                 return;
             }
             state.phase = "checking".into();
-            state.message = "Checking for updates…".into();
+            state.message.clear();
         }
         let state = self.state.clone();
         let online = self.online.clone();
@@ -477,8 +477,10 @@ impl Updates {
                     status.envelope = Some(envelope);
                 }
                 Ok(_) => {
-                    status.phase = "current".into();
-                    status.message = "CaptionFlow is up to date.".into();
+                    *status = Status {
+                        phase: "current".into(),
+                        ..Status::default()
+                    };
                 }
                 Err(error) => {
                     status.phase = "error".into();

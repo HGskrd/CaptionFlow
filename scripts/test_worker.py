@@ -77,6 +77,21 @@ class CaptionsTest(unittest.TestCase):
                 if not streaming:
                     self.assertTrue(all(final for _, _, final in jobs))
 
+    def test_dictation_retains_all_final_translation_jobs(self):
+        from worker import TranslationDispatcher
+
+        translator = MagicMock()
+        dispatcher = TranslationDispatcher("unused", ["French"], translator_factory=lambda _: translator,
+                                           speech_backlog=lambda: 6400, dictation=True)
+        try:
+            for utterance in range(12):
+                dispatcher.submit(utterance, f"Phrase {utterance}.", "en", utterance + 1, True)
+        finally:
+            dispatcher.finish()
+        self.assertIsNone(dispatcher.error)
+        self.assertEqual([call.args for call in translator.translate.call_args_list],
+                         [(f"Phrase {i}.", "French", "en", i + 1, str(i)) for i in range(12)])
+
     def test_snapshot_backlog_retains_finals_before_newer_partials(self):
         import numpy as np
         from worker import AudioInbox

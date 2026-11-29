@@ -4,9 +4,18 @@ import ApplicationServices
 @MainActor
 final class Dictation {
     private static let enabledKey = "systemDictationEnabled"
+    private static let translationKey = "systemDictationTranslationLanguage"
+
+    private struct Part {
+        let id: String
+        let revision: Int
+        let original: String
+        var translation: String?
+    }
 
     private final class Session {
         let target: DictationTarget
+        let translationLanguage: String?
         let capture = AudioCapture()
         let worker = WorkerBridge()
         let date = Date()
@@ -16,9 +25,15 @@ final class Dictation {
         var modelReady = false
         var draining = false
         var audio: [Data] = []
-        var parts: [String] = []
+        var parts: [Part] = []
 
-        init(target: DictationTarget) { self.target = target }
+        var original: String { parts.map(\.original).joined(separator: " ") }
+        var translation: String { parts.compactMap(\.translation).joined(separator: " ") }
+
+        init(target: DictationTarget, translationLanguage: String?) {
+            self.target = target
+            self.translationLanguage = translationLanguage
+        }
     }
 
     private let state: AppState
@@ -52,21 +67,42 @@ final class Dictation {
     func configure(in window: NSWindow?) {
         guard window?.attachedSheet == nil else { return }
         let enabled = UserDefaults.standard.bool(forKey: Self.enabledKey) && AXIsProcessTrusted() && shortcut.enable()
+        let selected = UserDefaults.standard.string(forKey: Self.translationKey)
+        let languages = Array(Set(Preferences.languages + state.preferences.targets + [selected].compactMap { $0 })).sorted()
+        let output = NSPopUpButton()
+        output.addItems(withTitles: ["Original speech"] + languages.map { "Translate to " + $0 })
+        if let selected, let index = languages.firstIndex(of: selected) {
+            output.selectItem(at: index + 1)
+        }
+        output.setAccessibilityLabel("Dictation output")
+        let accessory = NSStackView(views: [NSTextField(labelWithString: "Insert"), output])
+        accessory.orientation = .horizontal
+        accessory.alignment = .centerY
+        accessory.spacing = 10
+        accessory.setFrameSize(accessory.fittingSize)
+
         let alert = NSAlert()
         alert.messageText = "System Dictation"
         alert.informativeText = """
-        Focus a text field and press ⌘F twice to record. Press ⌘F once to finish and insert the transcript.         CaptionFlow uses the microphone and macOS Accessibility to type into the focused app.
+        Focus a text field and press ⌘F twice to record. Press ⌘F once to finish and insert the transcript.
+        CaptionFlow uses the microphone and macOS Accessibility to type into the focused app.
         """
+        alert.accessoryView = accessory
         alert.addButton(withTitle: enabled ? "Done" : "Enable Shortcut")
         alert.addButton(withTitle: enabled ? "Turn Off" : "Cancel")
         func apply(_ response: NSApplication.ModalResponse) {
-            if enabled, response == .alertSecondButtonReturn {
+            if response == .alertFirstButtonReturn {
+                let index = output.indexOfSelectedItem - 1
+                let language = languages.indices.contains(index) ? languages[index] : nil
+                UserDefaults.standard.set(language, forKey: Self.translationKey)
+                if !enabled {
+                    UserDefaults.standard.set(true, forKey: Self.enabledKey)
+                    requestShortcutAccess()
+                }
+            } else if enabled, response == .alertSecondButtonReturn {
                 UserDefaults.standard.set(false, forKey: Self.enabledKey)
                 shortcut.disable()
                 cancel()
-            } else if !enabled, response == .alertFirstButtonReturn {
-                UserDefaults.standard.set(true, forKey: Self.enabledKey)
-                requestShortcutAccess()
             }
         }
         if let window {
@@ -121,7 +157,8 @@ final class Dictation {
     }
 
     private func startRecording(in target: DictationTarget) {
-        let session = Session(target: target)
+        let session = Session(target: target,
+                              translationLanguage: UserDefaults.standard.string(forKey: Self.translationKey))
         self.session = session
         overlay.show("Listening", screen: target.screen, recording: true)
 
@@ -164,6 +201,8 @@ final class Dictation {
         do {
             try session.worker.start(configuration: [
                 "type": "configure", "dictation": true, "speech_model": p.effectiveSpeechModel,
+                "targets": [session.translationLanguage].compactMap { $0 },
+                "translation_model": p.effectiveTranslationModel,
                 "source_language": p.sourceLanguage, "allow_downloads": p.allowDownloads,
                 "cache_dir": WorkerBridge.support.appendingPathComponent("models").path,
                 "silence_threshold": p.silenceThreshold, "voxtral_dual_delay": false,
@@ -179,10 +218,23 @@ final class Dictation {
         case "ready":
             session.modelReady = true
             finishIfReady(session)
-        case "source":
-            if event["final"] as? Bool == true, let text = event["text"] as? String {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { session.parts.append(trimmed) }
+        case "source", "translation":
+            guard event["final"] as? Bool == true,
+                  let id = event["caption_id"] as? String,
+                  let revision = event["revision"] as? Int,
+                  let text = (event["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { return }
+            let index = session.parts.firstIndex { $0.id == id }
+            if event["type"] as? String == "source" {
+                let part = Part(id: id, revision: revision, original: text)
+                if let index {
+                    if revision > session.parts[index].revision { session.parts[index] = part }
+                } else {
+                    session.parts.append(part)
+                }
+            } else if let index, revision == session.parts[index].revision,
+                      let language = event["language"] as? String, language == session.translationLanguage {
+                session.parts[index].translation = text
             }
         case "error":
             fail(event["message"] as? String ?? "Dictation failed.", session: session)
@@ -194,7 +246,8 @@ final class Dictation {
         guard let session, session.recording else { return }
         session.recording = false
         session.captureTask?.cancel()
-        overlay.show("Transcribing…", screen: session.target.screen)
+        let status = session.translationLanguage == nil ? "Transcribing…" : "Transcribing and translating…"
+        overlay.show(status, screen: session.target.screen)
         Task {
             await session.captureTask?.value
             guard self.session === session else { return }
@@ -224,12 +277,16 @@ final class Dictation {
                 await flushCallbacks()
                 guard self.session === session else { return }
                 self.session = nil
-                let text = session.parts.joined(separator: " ")
-                if text.isEmpty {
+                guard !session.parts.isEmpty else {
                     overlay.show("No speech detected", screen: session.target.screen, dismiss: true)
                     return
                 }
-                archive(text, date: session.date)
+                archive(session)
+                guard session.translationLanguage == nil || session.parts.allSatisfy({ $0.translation != nil }) else {
+                    overlay.show("Translation incomplete · see History", screen: session.target.screen, dismiss: true)
+                    return
+                }
+                let text = session.translationLanguage == nil ? session.original : session.translation
                 if session.target.insert(text) {
                     overlay.hide()
                 } else {
@@ -249,19 +306,25 @@ final class Dictation {
         }
     }
 
-    private func archive(_ text: String, date: Date) {
-        let label = DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short)
+    private func archive(_ session: Session) {
+        guard !session.parts.isEmpty else { return }
+        let label = DateFormatter.localizedString(from: session.date, dateStyle: .medium, timeStyle: .short)
         state.onTranscriptEvent?(["type": "begin", "source": "Dictation", "date": label])
-        state.onTranscriptEvent?(["type": "source", "caption_id": "dictation", "revision": 1, "text": text, "final": true])
+        state.onTranscriptEvent?(["type": "source", "caption_id": "dictation", "revision": 1,
+                                  "text": session.original, "final": true])
+        let translation = session.translation
+        if let language = session.translationLanguage, !translation.isEmpty {
+            state.onTranscriptEvent?(["type": "translation", "caption_id": "dictation", "revision": 1,
+                                      "language": language, "text": translation, "final": true])
+        }
         state.onTranscriptEvent?(["type": "end"])
     }
 
     private func fail(_ message: String, session: Session) {
-        let text = session.parts.joined(separator: " ")
-        if !text.isEmpty { archive(text, date: session.date) }
+        archive(session)
         state.error = message
         cancel()
-        overlay.show(text.isEmpty ? "Dictation failed · see CaptionFlow" : "Partial transcript saved to History",
+        overlay.show(session.parts.isEmpty ? "Dictation failed · see CaptionFlow" : "Partial transcript saved to History",
                      screen: session.target.screen, dismiss: true)
     }
 

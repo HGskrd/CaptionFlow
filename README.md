@@ -14,7 +14,7 @@ Choose **Start listening** to begin transcribing. **Copy transcript** copies the
 
 On macOS, choose **Session → Transcribe Audio File…** (⌘O) to caption a recording on-device at playback speed with your current language and model settings. Captioning stops at the end of the file. Press ⌘R to stop early.
 
-On macOS, enable **Session → Dictation Shortcut…** to dictate into a focused text field in another app. Hold ⌘ and tap F twice to record, then press ⌘F once to insert the finished text. CaptionFlow shows a microphone level overlay and saves the transcript in **History**. The shortcut works while CaptionFlow is open.
+On macOS, enable **Session → Dictation Shortcut…** to dictate into a focused text field in another app. Hold ⌘ and tap F twice to record, then press ⌘F once to insert the finished text. Use **Insert** in the shortcut dialog to choose the original speech or a translation language. CaptionFlow shows a microphone level overlay and saves the transcript and any translation in **History**. The shortcut works while CaptionFlow is open.
 
 Updates are managed inside the app: download the changed app, worker, or runtime components, then **Restart to update**. Unchanged runtimes and cached models are reused. Signed manifests and checksums are verified before replacing the installation; the previous installation is retained for recovery. Update checks require online participation.
 

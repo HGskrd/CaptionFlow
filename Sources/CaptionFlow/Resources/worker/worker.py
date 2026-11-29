@@ -284,13 +284,14 @@ class PrefixTranslator:
 class TranslationDispatcher:
     """Runs translation off the speech loop and keeps only useful live revisions."""
     def __init__(self, model_path, targets, translator_factory=PrefixTranslator, partial_interval=0.6,
-                 speech_backlog=lambda: 0):
+                 speech_backlog=lambda: 0, dictation=False):
         self.model_path = model_path
         self.translator_factory = translator_factory
         self.translator = None
         self.targets = targets
         self.partial_interval = partial_interval
         self.speech_backlog = speech_backlog
+        self.dictation = dictation
         self.condition = threading.Condition()
         self.jobs = collections.deque()
         self.closed = False
@@ -309,7 +310,9 @@ class TranslationDispatcher:
             if self.jobs and self.jobs[-1][0] == utterance and not self.jobs[-1][4]:
                 self.jobs.pop()
             self.jobs.append((utterance, text, language, revision, final))
-            while len(self.jobs) > 8:
+            # Dictation drains a finished recording, so finalized phrases can
+            # queue up briefly while speech recognition finishes.
+            while not self.dictation and len(self.jobs) > 8:
                 removable = next((i for i, job in enumerate(self.jobs) if not job[4]), None)
                 if removable is None:
                     raise RuntimeError("Translation cannot keep up: eight completed captions are pending. Reduce translation languages or use a faster profile.")
@@ -513,7 +516,7 @@ def main():
             factory = PrefixTranslator
         emit("status", message="Loading translation model…")
         translations = TranslationDispatcher(translation_path, targets, translator_factory=factory,
-                                             speech_backlog=lambda: inbox.queued_samples)
+                                             speech_backlog=lambda: inbox.queued_samples, dictation=dictation)
     source_language = configuration.get("source_language", "auto")
     reader = threading.Thread(target=inbox.read, daemon=True)
     reader.start()

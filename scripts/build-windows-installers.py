@@ -30,7 +30,8 @@ def build(all_in_one, output, test_url=None):
         if not compiler and os.name == 'nt':
             compiler = str(Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'))/'NSIS/makensis.exe')
         command = [compiler or 'makensis', prefix+'V2', f'{prefix}DVERSION={version}', f'{prefix}DOUTPUT={output/name}',
-                   f'{prefix}DPAYLOAD_URL={location}', f'{prefix}DPAYLOAD_SHA256={digest}', f'{prefix}DPAYLOAD_BYTES={size}']
+                   f'{prefix}DPAYLOAD_URL={location}', f'{prefix}DPAYLOAD_SHA256={digest}', f'{prefix}DPAYLOAD_BYTES={size}',
+                   f'{prefix}DDOWNLOAD_SCRIPT={ROOT / "packaging" / "windows" / "download-installer.ps1"}']
         if loopback: command.append(prefix+'DLOOPBACK_TEST')
         subprocess.run([*command, str(ROOT/'packaging/windows-online.nsi')], check=True, cwd=ROOT)
     compile_installer('CaptionFlow-Setup.exe', url)

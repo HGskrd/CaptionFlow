@@ -652,47 +652,6 @@ impl CaptionFlow {
             })
     }
 
-    /// Shown when the visible settings cannot change until listening stops.
-    pub(super) fn lock_banner(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .rounded(px(8.))
-            .bg(p.accent.opacity(0.14))
-            .text_size(px(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .child("Stop listening to change these settings."),
-            )
-            .child(
-                div()
-                    .id("lock-stop")
-                    .px(px(10.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .bg(p.accent)
-                    .text_color(white())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .child("Stop")
-                    .on_click(cx.listener(|this, _, _, cx| this.listen(cx))),
-            )
-    }
-
-    pub(super) fn tab_locked(&self, tab: usize) -> bool {
-        self.flag("active")
-            && self.state["sections"][tab]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|s| s["fields"].as_array().into_iter().flatten())
-                .any(|f| f["disabled"].as_bool().unwrap_or(false))
-    }
-
     pub(super) fn inspector(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let sections = self.state["sections"][self.tab]
             .as_array()
@@ -731,7 +690,9 @@ impl CaptionFlow {
                                     div()
                                         .id(("tab", i))
                                         .flex_1()
-                                        .text_center()
+                                        // Flex centring: a hover style resets text alignment.
+                                        .flex()
+                                        .justify_center()
                                         .py(px(4.))
                                         .rounded(px(6.))
                                         .font_weight(FontWeight::MEDIUM)
@@ -762,9 +723,6 @@ impl CaptionFlow {
                     .flex()
                     .flex_col()
                     .gap(px(18.))
-                    .when(self.tab_locked(self.tab), |el| {
-                        el.child(self.lock_banner(p, cx))
-                    })
                     .children(
                         sections
                             .iter()

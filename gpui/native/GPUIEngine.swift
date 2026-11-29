@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Combine
 import ObjectiveC
+import UniformTypeIdentifiers
 
 // Both frontends use AppState, AudioCapture, WorkerBridge and the same worker resources.
 // These C entry points are called exclusively on GPUI's AppKit main thread.
@@ -11,6 +12,7 @@ import ObjectiveC
 final class GPUIEngine: NSObject {
     let state: AppState
     private let canvas = CaptionCanvas()
+    private lazy var dictation = Dictation(state: state)
     private var colorKey = "foreground"
     private var quitting = false
     private var stopped = false
@@ -39,6 +41,8 @@ final class GPUIEngine: NSObject {
             if let data = try? JSONSerialization.data(withJSONObject: value) { UserDefaults.standard.set(data, forKey: "preferences") }
         }
         state = AppState()
+        // Missing models are always fetched; there is no setting for it here.
+        state.preferences.allowDownloads = true
         super.init()
         state.objectWillChange.sink { [weak self] in self?.dirty = true }.store(in: &observers)
         state.community.objectWillChange.sink { [weak self] in self?.dirty = true }.store(in: &observers)
@@ -46,6 +50,7 @@ final class GPUIEngine: NSObject {
         // GPUI 0.2.2's final quit observers have only 100 ms, so defer termination here.
         if let delegate = NSApp.delegate, let delegateClass = object_getClass(delegate) {
             let block: @convention(block) (AnyObject, NSApplication) -> UInt = { _, application in
+                engine?.dictation.shutdown()
                 if engine?.state.active != true { return NSApplication.TerminateReply.terminateNow.rawValue }
                 Task { @MainActor in
                     await engine?.state.shutdown()
@@ -58,37 +63,44 @@ final class GPUIEngine: NSObject {
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler { [weak self] in
+            self?.dictation.shutdown()
             if self?.state.active != true { NSApp.terminate(nil); return }
             Task { @MainActor in await self?.state.shutdown(); NSApp.terminate(nil) }
         }
         source.resume(); terminationSignal = source
         state.scan()
+        _ = dictation
     }
 
     func command(_ command: [String: Any]) {
         let type = command["type"] as? String ?? ""
         switch type {
         case "start":
-            loadingSince = Date()
-            if !state.community.hasChoice {
-                state.changeNetworkConsent(in: mainWindow) { [weak self] in self?.state.start() }
-            } else { state.start() }
+            guard !dictation.active else { state.error = "Finish dictation before starting captions."; return }
+            // Starting never waits on the sharing question; it is under Privacy.
+            loadingSince = Date(); state.start()
+        case "transcribeFile": chooseAudioFile()
+        case "dictationShortcut": dictation.configure(in: mainWindow)
         case "stop": state.stop()
         case "preview": state.showPreview()
-        case "install": loadingSince = Date(); state.install()
+        case "install": if !dictation.active { loadingSince = Date(); state.install() }
         case "scan": state.scan()
         case "enableDiarization": if !state.active { state.preferences.diarizationModel = "nvidia/Nemotron-3-Diarization" }
         case "clearDiarization": if !state.active { state.preferences.diarizationModel = nil }
-        case "addRoots": if !state.active && !state.installing { addRoots() }
-        case "dropRoots": if !state.active && !state.installing { state.addRoots((command["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }) }
+        case "addRoots": if !state.installing { addRoots() }
+        case "dropRoots": if !state.installing { state.addRoots((command["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }) }
         case "removeRoot":
-            guard !state.active, !state.installing else { return }
+            guard !state.installing else { return }
             state.preferences.roots.removeAll { $0 == command["path"] as? String }; state.scan()
         case "viewport":
             canvas.resize(width: command["width"] as? Double ?? 720, height: command["height"] as? Double ?? 280); dirty = true
         case "scroll":
             canvas.scroll(lane: command["lane"] as? String ?? "original", offset: command["offset"] as? Double ?? 0); dirty = true
         case "backToLive": canvas.backToLive(lane: command["lane"] as? String); dirty = true
+        case "set" where command["key"] as? String == "speakerDetection":
+            guard !sessionSettingsLocked else { return }
+            state.preferences.diarizationModel = (command["value"] as? Bool ?? false) ? "nvidia/Nemotron-3-Diarization" : nil
+            restartIfListening()
         case "set": set(command["key"] as? String ?? "", command["value"] ?? NSNull())
         case "edit":
             if command["key"] as? String == "diarizationModel" {
@@ -115,11 +127,13 @@ final class GPUIEngine: NSObject {
         case "dismissError": state.error = nil
         case "dismissNotice": state.community.status = ""
         case "quit":
+            dictation.shutdown()
             if !state.active { NSApp.terminate(nil) }
             else { Task { await state.shutdown(); NSApp.terminate(nil) } }
         case "shutdown":
             guard !quitting else { return }
             quitting = true
+            dictation.shutdown()
             if !state.active { stopped = true; dirty = true; return }
             Task { await state.shutdown(); stopped = true; dirty = true }
         default: break
@@ -134,7 +148,7 @@ final class GPUIEngine: NSObject {
 
     private func set(_ key: String, _ value: Any) {
         let styleKeys: Set<String> = ["typeface", "fontSize", "foreground", "background", "captionFlow", "captionWordLimit", "captionTimeLimit", "captionPresentation", "translationPresentation", "captionVisibleLines", "captionClearAfter", "captionGentleAnimation"]
-        guard styleKeys.contains(key) || (!state.active && !state.installing) else { return }
+        guard styleKeys.contains(key) || !sessionSettingsLocked else { return }
         guard var object = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(state.preferences)) as? [String: Any],
               object.keys.contains(key) || ["captionFlow", "captionWordLimit", "captionTimeLimit", "captionPresentation", "translationPresentation", "captionVisibleLines", "captionClearAfter", "captionGentleAnimation", "voxtralDualDelay", "voxtralDelayMS", "voxtralCorrectionDelayMS"].contains(key) else { return }
         object[key] = value
@@ -146,9 +160,39 @@ final class GPUIEngine: NSObject {
         preferences.captionTimeLimit = preferences.effectiveCaptionTimeLimit
         if !Preferences.voxtralDelays.contains(preferences.effectiveVoxtralDelayMS) { return }
         state.preferences = preferences
+        if !styleKeys.contains(key) { restartIfListening() }
+    }
+
+    private var restarting = false
+    /// Language and model changes need a new session. Restart it for the user
+    /// instead of asking them to stop first; start() reads the latest settings.
+    private func restartIfListening() {
+        guard state.active, !state.isFileSession, !restarting else { return }
+        restarting = true
+        Task { @MainActor in
+            await state.shutdown()
+            restarting = false
+            if !dictation.active { state.start() }
+        }
     }
 
     private var mainWindow: NSWindow? { NSApp.windows.first { $0.isVisible && !($0 is NSPanel) } }
+    private var sessionSettingsLocked: Bool { state.installing || (state.isFileSession && state.active) }
+
+    private func chooseAudioFile() {
+        guard !state.active, !state.installing, !dictation.active, let window = mainWindow, window.attachedSheet == nil else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Transcribe"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            defer { DispatchQueue.main.async { window.makeFirstResponder(window.contentView) } }
+            guard let self, response == .OK, !dictation.active, let url = panel.url else { return }
+            loadingSince = Date()
+            state.start(file: url)
+        }
+    }
 
     private func addRoots() {
         guard let window = mainWindow else { return }
@@ -162,7 +206,7 @@ final class GPUIEngine: NSObject {
     }
 
     private func edit(_ key: String) {
-        guard !state.active, !state.installing else { return }
+        guard !state.installing else { return }
         let alert = NSAlert()
         alert.messageText = key == "language" ? "Add a translation language" : "Python 3.11+ path"
         alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel")
@@ -176,7 +220,7 @@ final class GPUIEngine: NSObject {
             let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { return }
             if key == "language" {
-                if !state.preferences.targets.contains(value) { state.preferences.targets.append(value) }
+                if !state.preferences.targets.contains(value) { state.preferences.targets.append(value); restartIfListening() }
             } else if key == "pythonPath" { state.preferences.pythonPath = value }
         }
     }
@@ -195,7 +239,7 @@ final class GPUIEngine: NSObject {
 
     func snapshot() -> [String: Any] {
         let p = state.preferences
-        let locked = state.active || state.installing
+        let locked = sessionSettingsLocked
         var style = [
             section("Typography", [
                 field("select", "typeface", "Typeface", p.typeface, options: choices(fonts)),
@@ -249,17 +293,16 @@ final class GPUIEngine: NSObject {
                 field("select", "voxtralDelayMS", p.effectiveVoxtralDualDelay ? "Draft delay" : "Recognition delay", p.effectiveVoxtralDelayMS, options: Preferences.voxtralDelays.filter { !p.effectiveVoxtralDualDelay || $0 < 2400 }.map { option($0, "\($0) ms") }, disabled: locked)]
             if p.effectiveVoxtralDualDelay { modelFields.append(field("select", "voxtralCorrectionDelayMS", "Correction delay", p.effectiveVoxtralCorrectionDelayMS, options: Preferences.voxtralDelays.filter { $0 > p.effectiveVoxtralDelayMS }.map { option($0, "\($0) ms") }, disabled: locked)) }
         }
-        modelFields += [field("select", "translationModel", "Translation", p.effectiveTranslationModel, options: translationOptions, disabled: locked || !Preferences.supportsMLX),
-            field("toggle", "allowDownloads", "Download missing models", p.allowDownloads && state.community.enabled, disabled: locked || !state.community.enabled)]
-        modelFields += [field("action", "enableDiarization", "Enable speaker detection (~107 MB)", "", disabled: locked || p.effectiveSpeechModel != Preferences.nemotronSpeechModel || p.diarizationModel != nil),
-            field("edit", "diarizationModel", "Speaker detection model…", p.diarizationModel.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "None", disabled: locked || p.effectiveSpeechModel != Preferences.nemotronSpeechModel),
-            field("action", "clearDiarization", "Disable speaker detection", "", disabled: locked || p.diarizationModel == nil)]
+        modelFields.append(field("select", "translationModel", "Translation", p.effectiveTranslationModel, options: translationOptions, disabled: locked || !Preferences.supportsMLX))
+        // Speaker detection only exists for the Nemotron engine.
+        if p.effectiveSpeechModel == Preferences.nemotronSpeechModel {
+            modelFields.append(field("toggle", "speakerDetection", "Speaker detection", p.diarizationModel != nil, disabled: locked))
+        }
         let models = [
-            section("Local inference", [field("status", "installed", state.installed ? "Local runtime installed" : "Runtime setup required", "")]
-                + (state.installed ? [] : [field("edit", "pythonPath", "Python 3.11+ path", p.pythonPath, disabled: locked), field("action", "install", state.installing ? "Installing…" : "Install local runtime", "", disabled: locked)])),
-            section("Model folders", p.roots.map { field("root", $0, URL(fileURLWithPath: $0).lastPathComponent, $0, disabled: locked) }
-                + [field("action", "addRoots", "Add folders…", "", disabled: locked), field("action", "scan", state.scanning ? "Scanning…" : "Rescan folders", "", disabled: locked || state.scanning)], note: state.scanMessage),
-            section("Models", modelFields, note: state.speechModelNote + "\n" + state.translationModelNote + (state.community.enabled ? "" : "\nLocal-only mode disables downloads. Change this under Privacy / sharing.")),
+            section("Models", modelFields, note: "Models download automatically the first time you use them."),
+            // Folders are optional: only for models you already have on disk.
+            section("Your own models", p.roots.map { field("root", $0, URL(fileURLWithPath: $0).lastPathComponent, $0, disabled: locked) }
+                + [field("action", "addRoots", "Add a folder…", "", disabled: locked)]),
             section("Audio sensitivity", [field("number", "silenceThreshold", "Silence threshold", p.silenceThreshold, disabled: locked, minimum: 0.001, maximum: 0.04, step: 0.001)], note: "Lower this for quiet voices; raise it to ignore background noise.")
         ]
         let preferences = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(p))) ?? [:]
@@ -271,14 +314,15 @@ final class GPUIEngine: NSObject {
                 : state.translationDocuments[language]?.visibleTokens(for: p.effectiveTranslationPresentation) ?? []
             translations[language] = tokens.map(\.text).joined()
         }
-        let input = p.source.rawValue
-        let audioState = state.capturedSeconds == 0 ? "Waiting for \(input.lowercased())…"
+        let input = state.isFileSession ? "Audio file" : p.source.rawValue
+        let audioState = state.isFileSession ? state.phase
+            : state.capturedSeconds == 0 ? "Waiting for \(input.lowercased())…"
             : state.audioLevel < 0.0001 ? "Waiting for speech from \(input.lowercased())…" : "Receiving \(input.lowercased())…"
         if Date().timeIntervalSince(lastDiagnostic) >= 1 {
             lastDiagnostic = Date()
             // Operational counts only: never persist audio or caption content.
             let diagnostic: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier,
-                "phase": state.phase, "source": p.source.rawValue, "listening": state.listening,
+                "phase": state.phase, "source": input, "listening": state.listening,
                 "stopping": state.stopping, "capturedSeconds": state.capturedSeconds,
                 "audioRMS": state.audioLevel, "sourceEvents": state.sourceEventCount,
                 "translationEvents": state.translationEventCount,
@@ -293,7 +337,7 @@ final class GPUIEngine: NSObject {
         let phase = state.phase + ((state.busy || state.installing) ? " · \(Int(Date().timeIntervalSince(loadingSince)))s elapsed" : "")
         return ["preferences": preferences, "sections": [style, languages, models],
                 "original": original, "translations": translations, "canvas": canvasState,
-                "phase": phase, "active": state.active, "listening": state.listening,
+                "phase": phase, "active": state.active, "listening": state.listening, "fileSession": state.isFileSession,
                 "audioState": audioState, "capturedSeconds": state.capturedSeconds,
                 "audioRMS": state.audioLevel, "sourceEvents": state.sourceEventCount,
                 "inputStatus": state.listening ? String(format: "%@ · %.1f s received", input, state.capturedSeconds) : phase,
@@ -308,7 +352,16 @@ import SwiftUI
 private enum ColorBridge { static func color(_ value: NSColor) -> Color { Color(nsColor: value) } }
 
 @_cdecl("captionflow_initialize") @MainActor
-public func captionflowInitialize() { if engine == nil { engine = GPUIEngine() } }
+public func captionflowInitialize(_ transcriptEvent: @escaping @convention(c) (UnsafePointer<CChar>) -> Void) {
+    guard engine == nil else { return }
+    let instance = GPUIEngine()
+    instance.state.onTranscriptEvent = { event in
+        guard let data = try? JSONSerialization.data(withJSONObject: event),
+              let text = String(data: data, encoding: .utf8) else { return }
+        text.withCString { transcriptEvent($0) }
+    }
+    engine = instance
+}
 
 @_cdecl("captionflow_command") @MainActor
 public func captionflowCommand(_ json: UnsafePointer<CChar>) {

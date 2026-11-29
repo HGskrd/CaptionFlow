@@ -3,15 +3,19 @@ mod canvas;
 mod captions;
 mod controls;
 mod engine;
+mod focus;
+mod history;
+mod history_view;
 mod updater;
 use engine::Engine;
 use gpui::{
-    App, Application, Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Hsla,
-    KeyBinding, Menu, MenuItem, MouseButton, SharedString, TitlebarOptions, Window,
-    WindowAppearance, WindowBounds, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
+    App, Application, Bounds, ClipboardItem, Context, CursorStyle, Div, FocusHandle, Hsla,
+    KeyBinding, Menu, MenuItem, SharedString, TitlebarOptions, Window, WindowAppearance,
+    WindowBounds, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -21,14 +25,19 @@ actions!(
         Quit,
         Close,
         Listen,
+        TranscribeAudioFile,
+        DictationShortcut,
         Preview,
         Inspector,
         Fullscreen,
         CopyCaptions,
+        ShowHistory,
         Privacy,
         Settings,
         Escape,
         BackToLive,
+        ShowCaptions,
+        ShowTranscript,
         ShowStyle,
         ShowLanguages,
         ShowModels,
@@ -111,14 +120,20 @@ struct CaptionFlow {
     focus: FocusHandle,
     engine: Rc<Engine>,
     state: Value,
-    inspector: bool,
-    fullscreen_inspector: bool,
-    was_fullscreen: bool,
     tab: usize,
+    panel: bool,
+    fullscreen_panel: bool,
+    bar_hover: bool,
+    fullscreen: bool,
+    controls_until: Option<Instant>,
+    controls_shown: bool,
+    caption_presentation: HashMap<&'static str, Value>,
     picker: Option<String>,
     picker_closed: Option<(String, Instant)>,
     quitting: bool,
-    copied: bool,
+    copied_until: Option<Instant>,
+    history_version: u64,
+    history_view: Option<history_view::HistoryView>,
     presentation: canvas::PresentationState,
     updates: updater::Updates,
     update_status: updater::Status,
@@ -133,14 +148,20 @@ impl CaptionFlow {
             focus,
             engine,
             state,
-            inspector: false,
-            fullscreen_inspector: false,
-            was_fullscreen: false,
             tab: 0,
+            panel: true,
+            fullscreen_panel: false,
+            bar_hover: false,
+            fullscreen: false,
+            controls_until: None,
+            controls_shown: true,
+            caption_presentation: HashMap::new(),
             picker: None,
             picker_closed: None,
             quitting: false,
-            copied: false,
+            copied_until: None,
+            history_version: history::HISTORY.lock().unwrap().version,
+            history_view: None,
             presentation: Default::default(),
             updates: updater::Updates::new(),
             update_status: Default::default(),
@@ -155,16 +176,26 @@ impl CaptionFlow {
                     .await;
                 let keep = this
                     .update(cx, |this, cx| {
-                        if let Some(state) = this.engine.poll() {
-                            if state["original"] != this.state["original"]
-                                || state["translations"] != this.state["translations"]
-                            {
-                                this.copied = false;
-                            }
-                            if this.state != state {
-                                this.state = state;
-                                cx.notify();
-                            }
+                        if let Some(state) = this.engine.poll()
+                            && this.state != state
+                        {
+                            this.state = state;
+                            cx.notify();
+                        }
+                        let history_version = history::HISTORY.lock().unwrap().version;
+                        if this.history_version != history_version {
+                            this.history_version = history_version;
+                            cx.notify();
+                        }
+                        if this
+                            .copied_until
+                            .is_some_and(|until| Instant::now() >= until)
+                        {
+                            this.copied_until = None;
+                            cx.notify();
+                        }
+                        if this.controls_shown != this.controls_visible() {
+                            cx.notify();
                         }
                         this.updates.set_online(this.flag("online"));
                         let status = this.updates.status();
@@ -209,14 +240,11 @@ impl CaptionFlow {
         if self.flag("stopping") || self.flag("installing") {
             return;
         }
-        self.command(
-            json!({"type":if self.flag("active"){"stop"}else{"start"}}),
-            cx,
-        );
-        if !self.flag("installed") {
-            self.inspector = true;
-            self.tab = 2;
+        let active = self.flag("active");
+        if !active {
+            self.history_view = None;
         }
+        self.command(json!({"type": if active { "stop" } else { "start" }}), cx);
     }
     fn update_app(&mut self, cx: &mut Context<Self>) {
         match self.update_status.phase.as_str() {
@@ -234,44 +262,60 @@ impl CaptionFlow {
         self.quitting = true;
         self.command(json!({"type":"shutdown"}), cx);
     }
-    fn toggle_inspector(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if window.is_fullscreen() {
-            self.fullscreen_inspector = !self.fullscreen_inspector;
-        } else {
-            self.inspector = !self.inspector;
-        }
-        self.picker = None;
-        cx.notify();
-    }
-    fn show_tab(&mut self, tab: usize, window: &Window, cx: &mut Context<Self>) {
-        self.tab = tab;
-        self.picker = None;
-        if window.is_fullscreen() {
-            self.fullscreen_inspector = true;
-        } else {
-            self.inspector = true;
-        }
-        cx.notify();
+    fn can_copy(&self) -> bool {
+        history::HISTORY.lock().unwrap().has_text()
+            || self.state["original"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+            || self.state["translations"]
+                .as_object()
+                .is_some_and(|translations| {
+                    translations
+                        .values()
+                        .any(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()))
+                })
     }
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let p = &self.state["preferences"];
-        let mut lanes = Vec::new();
-        if p["displayMode"] != "Translation" {
-            lanes.push(self.state["original"].as_str().unwrap_or("").to_owned());
+        if let Some(view) = &mut self.history_view {
+            view.copy_original(cx);
+            return;
         }
-        if p["displayMode"] != "Original" {
-            for language in p["targets"].as_array().into_iter().flatten() {
-                lanes.push(
-                    self.state["translations"][language.as_str().unwrap_or("")]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned(),
-                );
+        let transcript = history::HISTORY.lock().unwrap().current();
+        let preferences = &self.state["preferences"];
+        let mut lanes = Vec::new();
+        if preferences["displayMode"] != "Translation" {
+            lanes.push(match &transcript {
+                Some(transcript) => transcript.original.as_str(),
+                None => self.state["original"].as_str().unwrap_or(""),
+            });
+        }
+        if preferences["displayMode"] != "Original" {
+            for language in preferences["targets"].as_array().into_iter().flatten() {
+                let language = language.as_str().unwrap_or("");
+                lanes.push(match &transcript {
+                    Some(transcript) => transcript
+                        .translations
+                        .get(language)
+                        .map_or("", String::as_str),
+                    None => self.state["translations"][language].as_str().unwrap_or(""),
+                });
             }
         }
+        lanes.retain(|lane| !lane.trim().is_empty());
+        if lanes.is_empty() {
+            return;
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(lanes.join("\n\n")));
-        self.copied = true;
+        self.copied_until = Some(Instant::now() + Duration::from_secs(2));
         cx.notify();
+    }
+
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        if !self.flag("active") {
+            history::HISTORY.lock().unwrap().clear_current();
+            self.history_view = None;
+        }
+        self.command(json!({"type":"preview"}), cx);
     }
     fn button(
         id: impl Into<gpui::ElementId>,
@@ -312,85 +356,104 @@ impl CaptionFlow {
 }
 impl Render for CaptionFlow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let fullscreen = window.is_fullscreen();
-        if fullscreen && !self.was_fullscreen {
-            self.fullscreen_inspector = false;
-            self.picker = None;
-        }
-        self.was_fullscreen = fullscreen;
-        let show_inspector = if fullscreen {
-            self.fullscreen_inspector
-        } else {
-            self.inspector
-        };
         let p = Palette::new(matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ));
-        let active = self.flag("active");
-        let locked = self.flag("stopping") || self.flag("installing");
-        let error = self.state["error"].as_str().unwrap_or("").to_owned();
-        let notice = [
-            self.state["notice"].as_str().unwrap_or(""),
-            self.update_status.message.as_str(),
-        ]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let canvas = self.render_canvas(window, fullscreen, show_inspector, cx);
-        div().key_context("CaptionFlow").track_focus(&self.focus).size_full().flex().flex_col().overflow_hidden().bg(p.background).text_color(p.text).font_family(".SystemUIFont").text_size(px(13.))
-.on_action(cx.listener(|this,_:&Listen,_,cx|this.listen(cx)))
-.on_action(cx.listener(|this,_:&Preview,_,cx|this.command(json!({"type":"preview"}),cx)))
-.on_action(cx.listener(|this,_:&CopyCaptions,_,cx|this.copy(cx)))
-.on_action(cx.listener(|this,_:&Inspector,window,cx|this.toggle_inspector(window,cx)))
-.on_action(cx.listener(|this,_:&Privacy,_,cx|this.command(json!({"type":"privacy"}),cx)))
-.on_action(cx.listener(|this,_:&Settings,_,cx|{this.inspector=true;this.fullscreen_inspector=true;cx.notify();}))
-.on_action(|_:&Fullscreen,window,_|window.toggle_fullscreen())
-.on_action(cx.listener(|this,_:&Close,_,cx|this.request_quit(cx)))
-.on_action(cx.listener(|this,_:&BackToLive,_,cx|this.back_to_live(None,cx)))
-.on_action(cx.listener(|this,_:&ShowStyle,window,cx|this.show_tab(0,window,cx)))
-.on_action(cx.listener(|this,_:&ShowLanguages,window,cx|this.show_tab(1,window,cx)))
-.on_action(cx.listener(|this,_:&ShowModels,window,cx|this.show_tab(2,window,cx)))
-.on_action(cx.listener(|this,_:&CheckForUpdates,_,cx|this.update_app(cx)))
-.on_action(cx.listener(|this,_:&Escape,window,cx|{if this.picker.take().is_some(){cx.notify();}else if window.is_fullscreen(){window.toggle_fullscreen();}}))
-.when(!fullscreen,|el|el
-.child(div().h(px(56.)).flex_none().flex().items_center().justify_between().pl(px(88.)).pr_4().border_b_1().border_color(p.line).on_mouse_down(MouseButton::Left,|_,window,_|window.start_window_move())
-.child(div().font_weight(FontWeight::SEMIBOLD)
-.child("CaptionFlow"))
-.child(div().flex().gap_2().on_mouse_down(MouseButton::Left,|_,_,cx|cx.stop_propagation())
-.child(Self::button("privacy","Privacy / sharing…",false,self.flag("installing"),p)
-.on_click(cx.listener(|this,_,_,cx|{if !this.flag("installing"){this.command(json!({"type":"privacy"}),cx);}})))
-.child(Self::button("fullscreen","Full screen",false,false,p)
-.on_click(|_,window,_|window.toggle_fullscreen()))
-.child(Self::button("inspector","Inspector",show_inspector,false,p)
-.on_click(cx.listener(|this,_,window,cx|this.toggle_inspector(window,cx))))
-.child(Self::button("listen",if active{"Stop"}else{"Start listening"},true,locked,p)
-.on_click(cx.listener(|this,_,_,cx|this.listen(cx)))))))
-.child(div().flex_1().min_h_0().flex()
-.child(canvas)
-.when(show_inspector,|el|el
-.child(self.inspector(p,cx))))
-.when(!fullscreen&&(!error.is_empty()||!notice.is_empty()),|el|el
-.child(div().px_5().py_3().flex().items_center().gap_3().bg(p.panel)
-.child(div().flex_1().min_w_0()
-.child(if error.is_empty(){notice}else{error.clone()}))
-.when(self.flag("capturePermissionIssue")&&!error.is_empty(),|el|el
-.child(Self::button("capture-settings","Open System Settings",false,false,p)
-.on_click(cx.listener(|this,_,_,cx|this.command(json!({"type":"captureSettings"}),cx)))))
-.child(Self::button("dismiss","Dismiss",false,false,p)
-.on_click(cx.listener(move|this,_,_,cx|this.command(json!({"type":if error.is_empty(){"dismissNotice"}else{"dismissError"}}),cx))))))
-.when(!fullscreen,|el|el
-.child(div().h(px(44.)).flex_none().px_5().flex().items_center().justify_between().border_t_1().border_color(p.line)
-.child(div().text_size(px(11.)).text_color(p.muted)
-.child(self.state["inputStatus"].as_str().unwrap_or("").to_owned()))
-.child(div().flex().gap_2()
-.child(Self::button("component-update", match self.update_status.phase.as_str() {
-    "available" => "Download update", "ready" => "Restart to update", "checking" => "Checking…", "downloading" => "Downloading…", _ => "Check for updates"
-}, false, !self.updates.online() || matches!(self.update_status.phase.as_str(), "checking" | "downloading"), p)
-.on_click(cx.listener(|this,_,_,cx|this.update_app(cx))))
-.child(Self::button("copy",if self.copied{"Copied"}else{"Copy captions"},false,false,p)
-.on_click(cx.listener(|this,_,_,cx|this.copy(cx)))))))
+        let fullscreen = window.is_fullscreen();
+        if fullscreen != self.fullscreen {
+            self.fullscreen = fullscreen;
+            self.fullscreen_panel = false;
+            self.picker = None;
+            self.controls_until = Some(Instant::now() + Duration::from_millis(2500));
+        }
+        let controls = self.controls_visible();
+        self.controls_shown = controls;
+        let toolbar = if fullscreen { 0. } else { focus::TOOLBAR };
+        let panel = self.panel_visible();
+        let content = if self.history_view.is_some() {
+            self.render_history(p, cx).into_any_element()
+        } else {
+            self.render_canvas(
+                window,
+                controls,
+                toolbar,
+                if panel { focus::PANEL } else { 0. },
+                cx,
+            )
+            .into_any_element()
+        };
+        let toast = self.toast(p, cx);
+        div()
+            .key_context("CaptionFlow")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(p.background)
+            // Full screen at rest: hide the pointer too (it returns when moved).
+            .when(fullscreen && !controls, |el| el.cursor(CursorStyle::None))
+            .text_color(p.text)
+            .font_family(".SystemUIFont")
+            .text_size(px(13.))
+            .on_mouse_move(cx.listener(|this, _, _, cx| this.reveal_controls(cx)))
+            .on_action(cx.listener(|this, _: &Listen, _, cx| this.listen(cx)))
+            .on_action(cx.listener(|this, _: &TranscribeAudioFile, _, cx| {
+                if !this.flag("active") && !this.flag("installing") {
+                    this.command(json!({"type":"transcribeFile"}), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DictationShortcut, _, cx| {
+                this.command(json!({"type": "dictationShortcut"}), cx)
+            }))
+            .on_action(cx.listener(|this, _: &Preview, _, cx| this.preview(cx)))
+            .on_action(cx.listener(|this, _: &CopyCaptions, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
+            .on_action(cx.listener(|this, _: &Inspector, _, cx| this.toggle_panel(cx)))
+            .on_action(
+                cx.listener(|this, _: &Privacy, _, cx| this.command(json!({"type":"privacy"}), cx)),
+            )
+            .on_action(cx.listener(|this, _: &Settings, _, cx| this.show_tab(2, cx)))
+            .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
+            .on_action(cx.listener(|this, _: &Close, _, cx| this.request_quit(cx)))
+            .on_action(cx.listener(|this, _: &BackToLive, _, cx| {
+                if this.history_view.take().is_some() {
+                    cx.notify();
+                } else {
+                    this.back_to_live(None, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowCaptions, _, cx| this.set_layout(false, cx)))
+            .on_action(cx.listener(|this, _: &ShowTranscript, _, cx| this.set_layout(true, cx)))
+            .on_action(cx.listener(|this, _: &ShowStyle, _, cx| this.show_tab(0, cx)))
+            .on_action(cx.listener(|this, _: &ShowLanguages, _, cx| this.show_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &ShowModels, _, cx| this.show_tab(2, cx)))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| this.update_app(cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.handle_escape(window, cx)))
+            .when(!fullscreen, |el| el.child(self.control_bar(p, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(content)
+                    .when(panel, |el| el.child(self.inspector(p, cx))),
+            )
+            .children(toast)
+            .when(fullscreen && controls, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(26.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(self.control_bar(p, cx)),
+                )
+            })
     }
 }
 fn main() {
@@ -403,16 +466,21 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-w", Close, Some("CaptionFlow")),
             KeyBinding::new("cmd-r", Listen, Some("CaptionFlow")),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-o", TranscribeAudioFile, Some("CaptionFlow")),
             KeyBinding::new("cmd-shift-p", Preview, Some("CaptionFlow")),
             KeyBinding::new("cmd-alt-i", Inspector, Some("CaptionFlow")),
             KeyBinding::new("ctrl-cmd-f", Fullscreen, Some("CaptionFlow")),
             KeyBinding::new("cmd-shift-c", CopyCaptions, Some("CaptionFlow")),
+            KeyBinding::new("cmd-shift-h", ShowHistory, Some("CaptionFlow")),
             KeyBinding::new("cmd-,", Settings, Some("CaptionFlow")),
             KeyBinding::new("escape", Escape, Some("CaptionFlow")),
             KeyBinding::new("cmd-down", BackToLive, Some("CaptionFlow")),
-            KeyBinding::new("cmd-1", ShowStyle, Some("CaptionFlow")),
-            KeyBinding::new("cmd-2", ShowLanguages, Some("CaptionFlow")),
-            KeyBinding::new("cmd-3", ShowModels, Some("CaptionFlow")),
+            KeyBinding::new("cmd-1", ShowCaptions, Some("CaptionFlow")),
+            KeyBinding::new("cmd-2", ShowTranscript, Some("CaptionFlow")),
+            KeyBinding::new("cmd-3", ShowStyle, Some("CaptionFlow")),
+            KeyBinding::new("cmd-4", ShowLanguages, Some("CaptionFlow")),
+            KeyBinding::new("cmd-5", ShowModels, Some("CaptionFlow")),
         ]);
         cx.set_menus(vec![
             Menu {
@@ -429,20 +497,28 @@ fn main() {
                 name: "Session".into(),
                 items: vec![
                     MenuItem::action("Start or Stop Listening", Listen),
+                    #[cfg(target_os = "macos")]
+                    MenuItem::action("Transcribe Audio File…", TranscribeAudioFile),
+                    #[cfg(target_os = "macos")]
+                    MenuItem::action("Dictation Shortcut…", DictationShortcut),
                     MenuItem::action("Preview Appearance", Preview),
                     MenuItem::separator(),
-                    MenuItem::action("Copy Captions", CopyCaptions),
+                    MenuItem::action("Copy Transcript", CopyCaptions),
+                    MenuItem::action("Transcript History", ShowHistory),
                     MenuItem::action("Back to Live", BackToLive),
                 ],
             },
             Menu {
                 name: "View".into(),
                 items: vec![
+                    MenuItem::action("Captions", ShowCaptions),
+                    MenuItem::action("Transcript", ShowTranscript),
+                    MenuItem::separator(),
                     MenuItem::action("Style", ShowStyle),
                     MenuItem::action("Languages", ShowLanguages),
                     MenuItem::action("Models", ShowModels),
                     MenuItem::separator(),
-                    MenuItem::action("Show or Hide Inspector", Inspector),
+                    MenuItem::action("Show or Hide Settings", Inspector),
                     MenuItem::action("Enter or Exit Full Screen", Fullscreen),
                 ],
             },

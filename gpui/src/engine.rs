@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod native {
+    use crate::history::HISTORY;
     use libloading::Library;
     use serde_json::Value;
     use std::{
@@ -7,6 +8,14 @@ mod native {
         mem::ManuallyDrop,
         path::Path,
     };
+
+    extern "C" fn receive_transcript(pointer: *const c_char) {
+        // Swift owns the string for the duration of this callback.
+        let bytes = unsafe { CStr::from_ptr(pointer) }.to_bytes();
+        if let Ok(event) = serde_json::from_slice(bytes) {
+            HISTORY.lock().unwrap().receive(event);
+        }
+    }
 
     // The Swift engine is main-thread confined, as are all callers in this module.
     // Keep the library alive for every stored function pointer and pending Swift task.
@@ -24,12 +33,13 @@ mod native {
             // The C ABI is defined in native/GPUIEngine.swift and called on AppKit's thread.
             unsafe {
                 let library = Library::new(path)?;
-                let initialize =
-                    *library.get::<unsafe extern "C" fn()>(b"captionflow_initialize\0")?;
+                type TranscriptCallback = extern "C" fn(*const c_char);
+                let initialize = *library
+                    .get::<unsafe extern "C" fn(TranscriptCallback)>(b"captionflow_initialize\0")?;
                 let command = *library.get(b"captionflow_command\0")?;
                 let snapshot = *library.get(b"captionflow_snapshot\0")?;
                 let free = *library.get(b"captionflow_free\0")?;
-                initialize();
+                initialize(receive_transcript);
                 Ok(Self {
                     _library: ManuallyDrop::new(library),
                     command,
@@ -65,6 +75,7 @@ pub use native::Engine;
 
 #[cfg(not(target_os = "macos"))]
 mod portable {
+    use crate::history::HISTORY;
     use serde_json::{Value, json};
     use std::{
         io::{BufRead, BufReader, Write},
@@ -113,10 +124,20 @@ mod portable {
             std::thread::spawn(move || {
                 for line in BufReader::new(output).lines() {
                     let Ok(line) = line else { break };
-                    if let Ok(value) = serde_json::from_str(&line) {
-                        *receiver.lock().unwrap() = Some(value);
+                    if let Ok(mut value) = serde_json::from_str::<Value>(&line) {
+                        if let Some(event) = value
+                            .as_object_mut()
+                            .and_then(|value| value.remove("transcriptEvent"))
+                        {
+                            if let Ok(event) = serde_json::from_value(event) {
+                                HISTORY.lock().unwrap().receive(event);
+                            }
+                        } else {
+                            *receiver.lock().unwrap() = Some(value);
+                        }
                     }
                 }
+                HISTORY.lock().unwrap().finish();
                 let mut state = receiver.lock().unwrap();
                 let value = state.get_or_insert_with(|| json!({}));
                 value["error"] = json!(

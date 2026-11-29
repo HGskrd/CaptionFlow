@@ -23,7 +23,11 @@ struct LiveCaptionDocument {
         utterances.enumerated().flatMap { index, utterance in
             var words = utterance.tokens
             if index < utterances.count - 1, !words.isEmpty {
-                words[words.count - 1].text = words.last!.text.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+                // Speech segments often end mid-sentence; only a finished
+                // sentence starts a new line, otherwise the text keeps flowing.
+                let last = words.last!.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let ends = last.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’»)]")).last.map { ".!?…。！？".contains($0) } ?? false
+                words[words.count - 1].text = last + (ends ? "\n" : " ")
             }
             return words
         }
@@ -140,7 +144,12 @@ struct CaptionLineLayout {
         func flush() { if !row.isEmpty { rows.append(Line(words: row, id: "")); row = []; used = 0 } }
         func append(_ text: String, id: String) {
             let ink = size(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            if !row.isEmpty && (starts.contains(id) || used + ink > width) { flush() }
+            // Earlier line starts are kept so lines do not jump while text is
+            // revised, but only when the line is nearly full; otherwise a
+            // revision leaves stranded short lines ("gonna" / "be fine.").
+            // The first line is exempt: history trimmed from the front would
+            // otherwise reflow the whole transcript.
+            if !row.isEmpty && ((starts.contains(id) && (rows.isEmpty || used + ink > width * 0.8)) || used + ink > width) { flush() }
             let advance = size(text)
             row.append(Word(id: id, text: text, width: advance)); used += advance
         }

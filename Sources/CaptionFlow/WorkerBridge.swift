@@ -53,7 +53,27 @@ final class WorkerBridge: @unchecked Sendable {
         return actual == expected
     }
 
-    static func install(using pythonPath: String, progress: @escaping @Sendable (String) -> Void) async throws {
+    /// Finds a Python 3.11–3.13 interpreter so nobody has to type a path.
+    static func findPython(preferring preferred: String) -> String? {
+        let versions = ["3.11", "3.12", "3.13"]
+        var candidates = [preferred]
+        for prefix in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            candidates += versions.map { "\(prefix)/python\($0)" }
+        }
+        candidates += versions.map { "/Library/Frameworks/Python.framework/Versions/\($0)/bin/python3" }
+        candidates += ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+        return candidates.first { path in
+            guard FileManager.default.isExecutableFile(atPath: path) else { return false }
+            let p = Process(); p.executableURL = URL(fileURLWithPath: path)
+            p.arguments = ["-c", "import sys, venv; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 13) else 1)"]
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return false }
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        }
+    }
+
+    static func install(preferring pythonPath: String, progress: @escaping @Sendable (String) -> Void) async throws {
         try await Task.detached {
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
             let requirements = resources.appendingPathComponent("requirements.txt")
@@ -70,15 +90,29 @@ final class WorkerBridge: @unchecked Sendable {
                     if data.isEmpty { break }
                     let text = String(decoding: data, as: UTF8.self)
                     tail = String((tail + text).suffix(3000))
-                    progress(String(text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(250)))
                 }
                 p.waitUntilExit()
-                if p.terminationStatus != 0 { throw NSError(domain: "Runtime setup", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: tail]) }
+                if p.terminationStatus != 0 {
+                    // Keep the whole log for diagnosis; show only its last line.
+                    try? tail.write(to: support.appendingPathComponent("setup.log"), atomically: true, encoding: .utf8)
+                    let last = tail.split(separator: "\n").last.map(String.init) ?? "Exit status \(p.terminationStatus)"
+                    throw NSError(domain: "Runtime setup", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: last])
+                }
             }
-            progress("Creating a private Python environment…")
-            try FileManager.default.createDirectory(at: runtime.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try run(pythonPath, ["-m", "venv", runtime.path])
-            progress("Installing MLX speech and translation dependencies…")
+            // An existing environment is updated in place, which is much faster.
+            let existing = runtime.appendingPathComponent("bin/python3").path
+            let reusable = FileManager.default.isExecutableFile(atPath: existing) && (try? run(existing, ["-c", "import pip"])) != nil
+            if !reusable {
+                guard let base = findPython(preferring: pythonPath) else {
+                    throw NSError(domain: "Runtime setup", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                        "This build needs Python 3.11 on your Mac. Install it from python.org, then press Start again."])
+                }
+                progress("Setting up CaptionFlow (first run only)…")
+                try? FileManager.default.removeItem(at: runtime)
+                try FileManager.default.createDirectory(at: runtime.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try run(base, ["-m", "venv", runtime.path])
+            }
+            progress("Downloading the speech engine (first run only)…")
             try run(python.path, ["-m", "pip", "install", "--disable-pip-version-check", "-r", requirements.path])
             try fingerprint.write(to: marker, options: .atomic)
         }.value
@@ -136,10 +170,7 @@ final class WorkerBridge: @unchecked Sendable {
         // Enqueue while locked so stop cannot overtake an accepted frame.
         queue.async { [self] in
             defer { lock.lock(); queuedAudioBytes -= data.count; lock.unlock() }
-            do {
-                let message = try JSONSerialization.data(withJSONObject: ["type": "audio", "pcm": data.base64EncodedString()])
-                write(message + Data([10]))
-            } catch { reportFailure("Could not encode captured audio: \(error.localizedDescription)") }
+            writeAudio(data)
         }
         lock.unlock()
     }
@@ -153,18 +184,28 @@ final class WorkerBridge: @unchecked Sendable {
         do { try input.fileHandleForWriting.write(contentsOf: data) }
         catch { reportFailure("Could not deliver audio to the inference worker: \(error.localizedDescription)") }
     }
-    private func beginFinish() -> Process? {
+    private func writeAudio(_ data: Data) {
+        do {
+            let message = try JSONSerialization.data(withJSONObject: ["type": "audio", "pcm": data.base64EncodedString()])
+            write(message + Data([10]))
+        } catch { reportFailure("Could not encode captured audio: \(error.localizedDescription)") }
+    }
+    private func beginFinish(recording: [Data]) -> Process? {
         guard let p = process else { return nil }
         lock.lock(); acceptingAudio = false
         queue.async { [self] in
+            for packet in recording {
+                guard p.isRunning else { return }
+                writeAudio(packet)
+            }
             write(Data("{\"type\":\"stop\"}\n".utf8))
             try? input.fileHandleForWriting.close()
         }
         lock.unlock()
         return p
     }
-    func finish(timeout: TimeInterval = 60) async throws {
-        guard let p = beginFinish() else { return }
+    func finish(timeout: TimeInterval = 60, recording: [Data] = []) async throws {
+        guard let p = beginFinish(recording: recording) else { return }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 guard readerFinished.wait(timeout: .now() + timeout) == .success else {

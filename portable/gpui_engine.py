@@ -3,6 +3,7 @@
 Qt owns existing capture controls and native dialogs; its main window stays hidden.
 Audio, model setup, graceful draining, and caption documents use the tested engine.
 """
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -23,8 +24,10 @@ from transcript_scroll import Span, anchor_at, position_for
 
 
 class Backend(Window):
-    def __init__(self, data):
+    def __init__(self, data, transcript_event=None):
         super().__init__(data, smoke_test=True)
+        self.transcript_event = transcript_event or (lambda event: None)
+        self.archiving = False
         self.session_id = str(uuid.uuid4())
         self.quitting = False
         self.previewed = False
@@ -82,7 +85,7 @@ class Backend(Window):
 
     def command(self, value):
         kind = value.get('type')
-        running = self.task is not None and self.task.is_alive()
+        running = self.archiving or (self.task is not None and self.task.is_alive())
         if kind == 'viewport':
             self.width = max(1, min(10000, float(value['width'])))
             self.height = max(1, min(10000, float(value['height'])))
@@ -97,7 +100,12 @@ class Backend(Window):
             self.speakers.clear()
             for pane in self.translation_panes.values(): pane.reset()
             self.activity = 'loading'; self.activity_started = time.monotonic()
+            previous_task = self.task
             self.start_listening()
+            if self.task is not previous_task:
+                self.archiving = True
+                self.transcript_event({'type': 'begin', 'source': self.input.currentText(),
+                                       'date': datetime.now().strftime('%Y-%m-%d %H:%M')})
         elif kind == 'install' and not running:
             self.activity = 'setup'; self.activity_started = time.monotonic()
             self.install_models()
@@ -220,7 +228,15 @@ class Backend(Window):
         if self.session: self.session.cancel()
         self.notice = 'Stopping…'
 
+    def done(self, message):
+        if self.archiving:
+            self.transcript_event({'type': 'end'})
+            self.archiving = False
+        super().done(message)
+
     def receive(self, event):
+        if self.archiving and event['type'] in ('source', 'translation'):
+            self.transcript_event(event)
         if event['type'] == 'speaker':
             self.speakers[str(event['caption_id'])] = str(event['speaker_id'])
             if len(self.speakers) > 256:
@@ -293,7 +309,7 @@ class Backend(Window):
                 'followsLive': key not in self.positions, 'pending': False}, line_height
 
     def snapshot(self):
-        running = self.task is not None and self.task.is_alive()
+        running = self.archiving or (self.task is not None and self.task.is_alive())
         settings = self.display_settings
         elapsed = int(time.monotonic() - self.activity_started)
         phase = self.notice
@@ -355,7 +371,10 @@ def main():
     data = default_data_directory() if sys.platform.startswith('linux') else Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'CaptionFlow'
     app = QApplication(sys.argv[:1]); app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / 'resources/CaptionFlow.ico')))
-    backend = Backend(data)
+    def send(value):
+        wire.write(json.dumps(value, ensure_ascii=False, separators=(',', ':')) + '\n')
+        wire.flush()
+    backend = Backend(data, transcript_event=lambda event: send({'transcriptEvent': event}))
     commands = queue.Queue(maxsize=128)
     def read():
         for line in sys.stdin:

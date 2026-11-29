@@ -45,7 +45,8 @@ def build(output, offline_models=False, python_version="3.14", gpui_binary=None)
         (staging / "start-captionflow.sh").write_text(
             '#!/bin/sh\nset -eu\napp_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
             'data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/captionflow"\n'
-            'mkdir -p "$data_dir"\n'
+            'export TMPDIR="${XDG_RUNTIME_DIR:-$data_dir}/captionflow-tmp"\n'
+            'mkdir -p -m 700 "$TMPDIR"\n'
             'exec python3 "$app_dir/portable/linux_launcher.py" "$@" >> "$data_dir/launcher.log" 2>&1\n', encoding="utf-8")
         for launcher in ("setup-arch.sh", "start-captionflow.sh"):
             (staging / launcher).chmod(0o755)

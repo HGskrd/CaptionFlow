@@ -99,7 +99,7 @@ def qwen_language(value):
 
 class AudioInbox:
     """Bounded live backlog; coalesces revisions rather than queuing every frame."""
-    def __init__(self, threshold, streaming=False, observer=None, tracking_only=False):
+    def __init__(self, threshold, streaming=False, observer=None, tracking_only=False, dictation=False):
         import numpy as np
         self.np = np
         self.threshold = threshold
@@ -109,6 +109,7 @@ class AudioInbox:
         self.queued_samples = 0
         self.streaming = streaming
         self.tracking_only = tracking_only
+        self.dictation = dictation
         self.frames = []
         self.preroll = collections.deque(maxlen=2)
         self.size = 0
@@ -148,7 +149,7 @@ class AudioInbox:
             chunk = self.np.concatenate(self.frames) if started else frame
             with self.condition:
                 self.enqueue_stream(chunk, final)
-        if not self.streaming and not self.tracking_only and (self.since_update >= 9600 or final):
+        if not self.streaming and not self.tracking_only and (final or (not self.dictation and self.since_update >= 9600)):
             self.publish(final)
         if final:
             self.frames = []; self.size = 0; self.silent = 0; self.since_update = 0
@@ -159,6 +160,8 @@ class AudioInbox:
             return
         samples = self.np.concatenate(self.frames)
         with self.condition:
+            if self.dictation:
+                self.condition.wait_for(lambda: self.queued_samples + len(samples) <= 25 * 16000)
             replacing = bool(self.jobs and self.jobs[-1][0] == self.utterance)
             retained = self.queued_samples - (len(self.jobs[-1][1]) if replacing else 0)
             if retained + len(samples) > 25 * 16000:
@@ -171,8 +174,10 @@ class AudioInbox:
         self.since_update = 0
 
     def enqueue_stream(self, samples, final):
-        # Called with condition held. Bound duration, not the capture packet
-        # count (packet sizes can vary). Never silently discard spoken audio.
+        # Dictation sends already recorded audio and can wait for the decoder.
+        # Live capture still fails rather than silently discarding speech.
+        if self.dictation:
+            self.condition.wait_for(lambda: self.queued_samples + len(samples) <= 25 * 16000)
         if self.queued_samples + len(samples) > 25 * 16000:
             raise RuntimeError("Speech recognition fell more than 25 seconds behind live audio.")
         self.stream_jobs.append((self.utterance, samples, final))
@@ -205,6 +210,8 @@ class AudioInbox:
                 return None
             job = self.jobs.popleft()
             self.queued_samples -= len(job[1])
+            if self.dictation:
+                self.condition.notify_all()
             return job
 
     def next_stream(self):
@@ -223,6 +230,8 @@ class AudioInbox:
                 chunks.append(chunk)
                 size += len(chunk)
             self.queued_samples -= size
+            if self.dictation:
+                self.condition.notify_all()
             return utterance, self.np.concatenate(chunks) if len(chunks) > 1 else samples, final
 
 
@@ -275,13 +284,14 @@ class PrefixTranslator:
 class TranslationDispatcher:
     """Runs translation off the speech loop and keeps only useful live revisions."""
     def __init__(self, model_path, targets, translator_factory=PrefixTranslator, partial_interval=0.6,
-                 speech_backlog=lambda: 0):
+                 speech_backlog=lambda: 0, dictation=False):
         self.model_path = model_path
         self.translator_factory = translator_factory
         self.translator = None
         self.targets = targets
         self.partial_interval = partial_interval
         self.speech_backlog = speech_backlog
+        self.dictation = dictation
         self.condition = threading.Condition()
         self.jobs = collections.deque()
         self.closed = False
@@ -300,7 +310,9 @@ class TranslationDispatcher:
             if self.jobs and self.jobs[-1][0] == utterance and not self.jobs[-1][4]:
                 self.jobs.pop()
             self.jobs.append((utterance, text, language, revision, final))
-            while len(self.jobs) > 8:
+            # Dictation drains a finished recording, so finalized phrases can
+            # queue up briefly while speech recognition finishes.
+            while not self.dictation and len(self.jobs) > 8:
                 removable = next((i for i, job in enumerate(self.jobs) if not job[4]), None)
                 if removable is None:
                     raise RuntimeError("Translation cannot keep up: eight completed captions are pending. Reduce translation languages or use a faster profile.")
@@ -467,6 +479,11 @@ def main():
     else:
         os.environ["MLX_AUDIO_CACHE_DIR"] = str(Path(cache_dir) / "converted")
         from mlx_audio.stt.utils import load_model
+        if engine == "voxtral_realtime":
+            import mlx.core as mx
+            # Limit idle Metal buffers across utterances while keeping
+            # model weights and live decoder allocations unrestricted.
+            mx.set_cache_limit(1024 ** 3)
         speech_model = load_model(speech, model_type=engine)
         if engine == "voxtral_realtime":
             prepare_voxtral_model(speech_model)
@@ -484,7 +501,10 @@ def main():
         except Exception as error:
             emit("status", message=f"Speaker detection unavailable; captions continue: {error}")
     targets = list(dict.fromkeys(configuration.get("targets", [])))
-    inbox = AudioInbox(float(configuration.get("silence_threshold", 0.008)), streaming=native or engine == "voxtral_realtime", observer=diarization.feed if diarization else None)
+    dictation = configuration.get("dictation", False)
+    inbox = AudioInbox(float(configuration.get("silence_threshold", 0.008)),
+                       streaming=native or engine == "voxtral_realtime",
+                       observer=diarization.feed if diarization else None, dictation=dictation)
     translations = None
     if targets:
         if configuration.get("translation_backend") == "llama":
@@ -496,7 +516,7 @@ def main():
             factory = PrefixTranslator
         emit("status", message="Loading translation model…")
         translations = TranslationDispatcher(translation_path, targets, translator_factory=factory,
-                                             speech_backlog=lambda: inbox.queued_samples)
+                                             speech_backlog=lambda: inbox.queued_samples, dictation=dictation)
     source_language = configuration.get("source_language", "auto")
     reader = threading.Thread(target=inbox.read, daemon=True)
     reader.start()
@@ -508,6 +528,8 @@ def main():
     revision = 0
     def publish(utterance, text, language, final, latency, **metadata):
         nonlocal revision
+        if dictation and not final:
+            return
         revision += 1
         if diarization and utterance in inbox.utterance_ranges:
             diarization.register(str(utterance), *inbox.utterance_ranges[utterance])

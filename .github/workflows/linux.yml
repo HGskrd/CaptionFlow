@@ -81,7 +81,10 @@ jobs:
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name '*lvp*' | head -1)"
           export XDG_RUNTIME_DIR=/tmp/captionflow-runtime
           mkdir -p "$XDG_RUNTIME_DIR"; chown captionflow "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
-          runuser -u captionflow -- dbus-run-session -- xvfb-run -a timeout 45 dist/acceptance/CaptionFlow/start-captionflow.sh --smoke-test
+          runuser -u captionflow -- dbus-run-session -- xvfb-run -a timeout 45 dist/acceptance/CaptionFlow/start-captionflow.sh --smoke-test || {
+            tail -n 80 /home/captionflow/.local/share/captionflow/launcher.log || true
+            exit 1
+          }
           cp /home/captionflow/linux-smoke.json dist/linux-smoke.json
           .venv-linux/bin/python -c 'import json; v=json.load(open("dist/linux-smoke.json")); assert v["preview"] and v["shutdown_received"] and v["original_characters"] > 0, v; print(v)'
           cd dist

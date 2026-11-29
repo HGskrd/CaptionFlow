@@ -62,6 +62,10 @@ PY
   find "$_app" -type d -name __pycache__ -prune -exec rm -rf '{}' +
   cat > "$pkgdir/usr/bin/captionflow" <<'SH'
 #!/bin/sh
+set -eu
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/captionflow"
+export TMPDIR="${XDG_RUNTIME_DIR:-$data_dir}/captionflow-tmp"
+mkdir -p -m 700 "$TMPDIR"
 export CAPTIONFLOW_PYTHON=/usr/bin/python
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH=/usr/lib/captionflow/python

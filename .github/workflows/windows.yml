@@ -145,7 +145,7 @@ jobs:
         with:
           name: CaptionFlow-Windows
           path: dist
-          run-id: ${{ inputs.package_run }}
+          run-id: ${{ inputs.package_run || github.run_id }}
           github-token: ${{ github.token }}
       - name: Upgrade legacy full-installer artifact name
         shell: pwsh

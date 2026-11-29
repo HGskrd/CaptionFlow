@@ -395,7 +395,12 @@ impl Updates {
         let previous = self.online.swap(value, Ordering::SeqCst);
         if value && !previous {
             self.check();
+        } else if !value && previous {
+            *self.state.lock().unwrap() = Status::default();
         }
+    }
+    pub fn dismiss(&self) {
+        self.state.lock().unwrap().message.clear();
     }
     pub fn check(&self) {
         if cfg!(target_os = "linux") {
@@ -962,5 +967,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn dismiss_clears_update_message_without_discarding_phase() {
+        let updates = Updates {
+            state: Arc::new(Mutex::new(Status {
+                phase: "error".into(),
+                message:
+                    "Update check unavailable: Update version, platform or expiration is invalid"
+                        .into(),
+                version: String::new(),
+                bytes: 0,
+                envelope: None,
+                stage: None,
+            })),
+            online: Arc::new(AtomicBool::new(true)),
+            root: PathBuf::from("/tmp"),
+        };
+        updates.dismiss();
+        let status = updates.status();
+        assert!(status.message.is_empty());
+        assert_eq!(status.phase, "error");
+        updates.set_online(false);
+        assert!(updates.status() == Status::default());
     }
 }

@@ -342,10 +342,13 @@ impl CaptionFlow {
                         })
                         .child(small("toast-dismiss", "Dismiss").on_click(cx.listener(
                             move |this, _, _, cx| {
-                                this.command(
-                                json!({"type":if is_error {"dismissError"} else {"dismissNotice"}}),
-                                cx,
-                            )
+                                if is_error {
+                                    this.command(json!({"type":"dismissError"}), cx);
+                                } else {
+                                    this.updates.dismiss();
+                                    this.update_status.message.clear();
+                                    this.command(json!({"type":"dismissNotice"}), cx);
+                                }
                             },
                         ))),
                 ),

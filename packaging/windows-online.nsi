@@ -16,6 +16,9 @@ Unicode true
 !ifndef PAYLOAD_BYTES
   !error "Define PAYLOAD_BYTES"
 !endif
+!ifndef DOWNLOAD_SCRIPT
+  !error "Define DOWNLOAD_SCRIPT"
+!endif
 !define MUI_ICON "../portable/resources/CaptionFlow.ico"
 Name "CaptionFlow"
 OutFile "${OUTPUT}"
@@ -56,7 +59,7 @@ FunctionEnd
 Section "CaptionFlow"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
-  File /oname=download-installer.ps1 "windows/download-installer.ps1"
+  File /oname=download-installer.ps1 "${DOWNLOAD_SCRIPT}"
   DetailPrint "Downloading and verifying app components..."
 !ifdef LOOPBACK_TEST
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\download-installer.ps1" -DownloadUrl "${PAYLOAD_URL}" -ExpectedSHA256 "${PAYLOAD_SHA256}" -ExpectedBytes ${PAYLOAD_BYTES} -Destination "$PLUGINSDIR\CaptionFlow-All-in-One.exe" -AllowLoopback'

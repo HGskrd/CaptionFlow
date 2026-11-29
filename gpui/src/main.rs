@@ -370,7 +370,7 @@ impl Render for CaptionFlow {
         let controls = self.controls_visible();
         self.controls_shown = controls;
         let toolbar = if fullscreen { 0. } else { focus::TOOLBAR };
-        let panel = self.history_view.is_none() && self.panel_visible();
+        let panel = self.panel_visible();
         let content = if self.history_view.is_some() {
             self.render_history(p, cx).into_any_element()
         } else {

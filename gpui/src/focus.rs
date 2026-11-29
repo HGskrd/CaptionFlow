@@ -40,13 +40,7 @@ impl CaptionFlow {
     }
 
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        if self.history_view.take().is_some() {
-            if self.fullscreen {
-                self.fullscreen_panel = true;
-            } else {
-                self.panel = true;
-            }
-        } else if self.fullscreen {
+        if self.fullscreen {
             self.fullscreen_panel = !self.fullscreen_panel;
         } else {
             self.panel = !self.panel;
@@ -56,7 +50,6 @@ impl CaptionFlow {
     }
 
     pub(super) fn show_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
-        self.history_view = None;
         self.tab = tab;
         self.picker = None;
         if self.fullscreen {
@@ -80,25 +73,29 @@ impl CaptionFlow {
         }
     }
 
-    fn pill(
-        &self,
+    fn toolbar_button(
         id: &'static str,
         label: impl Into<SharedString>,
-        on: bool,
+        selected: bool,
+        disabled: bool,
         p: Palette,
     ) -> Stateful<Div> {
         div()
             .id(id)
-            .h(px(30.))
+            .h(px(34.))
             .px(px(12.))
             .flex()
+            .flex_none()
             .items_center()
+            .justify_center()
             .rounded(px(8.))
             .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
-            .when(on, |el| el.bg(p.control_on).shadow_sm())
-            .when(!on, |el| {
-                el.text_color(p.muted).hover(move |s| s.text_color(p.text))
+            .bg(if selected { p.control_on } else { p.button })
+            .text_color(if disabled { p.muted } else { p.text })
+            .when(disabled, |el| el.opacity(0.6))
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(if selected { p.control_on } else { p.line }))
             })
             .child(label.into())
     }
@@ -120,7 +117,12 @@ impl CaptionFlow {
             "Start listening".to_owned()
         };
         let history_open = self.history_view.is_some();
-        let transcript = self.state["preferences"]["captionPresentation"] == "Transcript";
+        let transcript_open = !history_open
+            && self.state["canvas"]["lanes"]
+                .as_array()
+                .is_some_and(|lanes| {
+                    !lanes.is_empty() && lanes.iter().all(|lane| lane["mode"] == "Transcript")
+                });
         let listen = div()
             .id("bar-listen")
             .h(px(34.))
@@ -143,32 +145,14 @@ impl CaptionFlow {
             )
             .child(listen_label)
             .on_click(cx.listener(|this, _, _, cx| this.listen(cx)));
-        let layout = div()
-            .flex()
-            .flex_none()
-            .p(px(3.))
-            .rounded(px(10.))
-            .bg(p.control)
-            .child(
-                self.pill(
-                    "layout-captions",
-                    "Captions",
-                    !history_open && !transcript,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.set_layout(false, cx))),
-            )
-            .child(
-                self.pill(
-                    "layout-transcript",
-                    "Transcript",
-                    !history_open && transcript,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.set_layout(true, cx))),
-            );
-        let copy_button = (!history_open).then(|| {
-            Self::button(
+        let transcript =
+            Self::toolbar_button("bar-transcript", "Transcript", transcript_open, false, p)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_layout(!transcript_open, cx)));
+        let history = Self::toolbar_button("bar-history", "History", history_open, false, p)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx)));
+        let copy = (!history_open).then(|| {
+            let can_copy = self.can_copy();
+            Self::toolbar_button(
                 "bar-copy",
                 if self.copied_until.is_some() {
                     "Copied"
@@ -176,32 +160,26 @@ impl CaptionFlow {
                     "Copy transcript"
                 },
                 false,
-                !self.can_copy(),
+                !can_copy,
                 p,
             )
-            .flex_none()
-            .min_w(px(108.))
-            .text_center()
-            .on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
+            .min_w(px(114.))
+            .when(can_copy, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
+            })
         });
-        let history = self
-            .pill("bar-history", "History", history_open, p)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx)));
-        let settings = div()
+        let settings =
+            Self::toolbar_button("bar-settings", "Settings", self.panel_visible(), false, p)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)));
+        let buttons = div()
             .flex()
             .flex_none()
-            .p(px(3.))
-            .rounded(px(10.))
-            .bg(p.control)
-            .child(
-                self.pill(
-                    "bar-settings",
-                    "Settings",
-                    !history_open && self.panel_visible(),
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx))),
-            );
+            .items_center()
+            .gap_2()
+            .child(transcript)
+            .child(history)
+            .children(copy)
+            .child(settings);
         let status = div()
             .min_w_0()
             .truncate()
@@ -234,16 +212,7 @@ impl CaptionFlow {
                 })
                 .child(listen.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                 .child(div().flex_1().min_w_0().child(status))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(layout)
-                        .children(copy_button)
-                        .child(history)
-                        .child(settings),
-                );
+                .child(buttons.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()));
         }
         div()
             .id("control-bar")
@@ -267,13 +236,9 @@ impl CaptionFlow {
                 cx.notify();
             }))
             .child(listen)
-            .child(layout)
-            .children(copy_button)
-            .child(history)
-            .child(settings)
             .child(
-                div().flex().p(px(3.)).rounded(px(10.)).bg(p.control).child(
-                    self.pill("bar-exit", "Exit full screen", false, p)
+                buttons.child(
+                    Self::toolbar_button("bar-exit", "Exit full screen", false, false, p)
                         .on_click(|_, window, _| window.toggle_fullscreen()),
                 ),
             )

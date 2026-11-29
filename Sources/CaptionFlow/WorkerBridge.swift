@@ -170,10 +170,7 @@ final class WorkerBridge: @unchecked Sendable {
         // Enqueue while locked so stop cannot overtake an accepted frame.
         queue.async { [self] in
             defer { lock.lock(); queuedAudioBytes -= data.count; lock.unlock() }
-            do {
-                let message = try JSONSerialization.data(withJSONObject: ["type": "audio", "pcm": data.base64EncodedString()])
-                write(message + Data([10]))
-            } catch { reportFailure("Could not encode captured audio: \(error.localizedDescription)") }
+            writeAudio(data)
         }
         lock.unlock()
     }
@@ -187,18 +184,28 @@ final class WorkerBridge: @unchecked Sendable {
         do { try input.fileHandleForWriting.write(contentsOf: data) }
         catch { reportFailure("Could not deliver audio to the inference worker: \(error.localizedDescription)") }
     }
-    private func beginFinish() -> Process? {
+    private func writeAudio(_ data: Data) {
+        do {
+            let message = try JSONSerialization.data(withJSONObject: ["type": "audio", "pcm": data.base64EncodedString()])
+            write(message + Data([10]))
+        } catch { reportFailure("Could not encode captured audio: \(error.localizedDescription)") }
+    }
+    private func beginFinish(recording: [Data]) -> Process? {
         guard let p = process else { return nil }
         lock.lock(); acceptingAudio = false
         queue.async { [self] in
+            for packet in recording {
+                guard p.isRunning else { return }
+                writeAudio(packet)
+            }
             write(Data("{\"type\":\"stop\"}\n".utf8))
             try? input.fileHandleForWriting.close()
         }
         lock.unlock()
         return p
     }
-    func finish(timeout: TimeInterval = 60) async throws {
-        guard let p = beginFinish() else { return }
+    func finish(timeout: TimeInterval = 60, recording: [Data] = []) async throws {
+        guard let p = beginFinish(recording: recording) else { return }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 guard readerFinished.wait(timeout: .now() + timeout) == .success else {

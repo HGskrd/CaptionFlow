@@ -49,6 +49,34 @@ class CaptionsTest(unittest.TestCase):
         self.assertLessEqual(inbox.queued_samples, 25 * 16000)
         self.assertLess(inbox.size, 192000)
 
+    def test_dictation_waits_for_final_and_drains_a_burst_larger_than_live_backlog(self):
+        import base64
+        from io import StringIO
+        import numpy as np
+        from worker import AudioInbox
+        for streaming in (False, True):
+            with self.subTest(streaming=streaming):
+                inbox = AudioInbox(0.008, streaming=streaming, dictation=True)
+                voice = np.full(1600, 0.1, dtype='<f4').tobytes()
+                for _ in range(25):
+                    inbox.feed(voice)
+                if not streaming:
+                    self.assertFalse(inbox.jobs)
+                packet = json.dumps({"type": "audio", "pcm": base64.b64encode(voice).decode()})
+                with patch("worker.sys.stdin", StringIO((packet + "\n") * 380 + '{"type":"stop"}\n')):
+                    reader = threading.Thread(target=inbox.read, daemon=True)
+                    reader.start()
+                    jobs = []
+                    get = inbox.next_stream if streaming else inbox.next
+                    while (job := get()) is not None:
+                        jobs.append(job)
+                    reader.join(timeout=1)
+                self.assertIsNone(inbox.error)
+                self.assertEqual(sum(len(samples) for _, samples, _ in jobs), 405 * 1600)
+                self.assertEqual([i for i, _, final in jobs if final], [0, 1, 2, 3])
+                if not streaming:
+                    self.assertTrue(all(final for _, _, final in jobs))
+
     def test_snapshot_backlog_retains_finals_before_newer_partials(self):
         import numpy as np
         from worker import AudioInbox

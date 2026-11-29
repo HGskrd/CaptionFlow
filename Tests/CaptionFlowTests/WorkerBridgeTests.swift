@@ -28,6 +28,21 @@ final class WorkerBridgeTests: XCTestCase {
         XCTAssertEqual(events.snapshot.count, 66)
     }
 
+    func testRecordedAudioDrainsInOrderBeyondTheLiveBacklogLimit() async throws {
+        let bridge = WorkerBridge(maximumAudioBytes: 8)
+        defer { bridge.stop() }
+        let events = BridgeEvents()
+        bridge.onEvent = { events.append($0) }
+        try bridge.start(configuration: ["type": "configure"], executable: URL(fileURLWithPath: "/bin/sh"),
+                         arguments: ["-c", "/bin/sleep 0.1; exec /bin/cat"])
+        let frames = (0..<64).map { Data(repeating: UInt8($0), count: 6400) }
+        try await bridge.finish(timeout: 5, recording: frames)
+        let received = events.snapshot
+        XCTAssertEqual(received.first?["type"] as? String, "configure")
+        XCTAssertEqual(received.last?["type"] as? String, "stop")
+        XCTAssertEqual(received.compactMap { ($0["pcm"] as? String).flatMap { Data(base64Encoded: $0) } }, frames)
+    }
+
     func testAudioOverflowReportsAnErrorInsteadOfOverwritingSpeech() async throws {
         let bridge = WorkerBridge(maximumAudioBytes: 8)
         defer { bridge.stop() }

@@ -90,21 +90,31 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             onError?("Audio capture stalled. Reconnect your audio device and start again. Audio metrics were saved in CaptionFlow/diagnostics.")
             return
         }
-        var packets: [(Data, Float)] = []
         // Catch up bounded timer jitter without stretching or duplicating audio.
-        while nextFrame + 0.15 <= clock {
+        let packets = pullAudio(until: clock - 0.15, from: mixer)
+        if clock-lastDiagnostic > 2 { writeDiagnostics("capturing"); lastDiagnostic = clock }
+        lock.unlock()
+        emit(packets)
+    }
+    // Called with the mixer lock held.
+    private func pullAudio(until clock: Double, from mixer: OpaquePointer) -> [[Float]] {
+        var packets: [[Float]] = []
+        while nextFrame <= clock {
             var frame = [Float](repeating: 0, count: 160)
             cf_audio_pull(mixer, nextFrame, &frame); nextFrame += 0.01
             samples.append(contentsOf: frame)
             if samples.count >= 1600 {
-                let packet = Array(samples.prefix(1600)); samples.removeFirst(1600)
-                let rms = sqrt(packet.reduce(Float(0)) { $0 + $1*$1 } / Float(packet.count))
-                packets.append((packet.withUnsafeBytes { Data($0) }, rms))
+                packets.append(samples)
+                samples = []
             }
         }
-        if clock-lastDiagnostic > 2 { writeDiagnostics("capturing"); lastDiagnostic = clock }
-        lock.unlock()
-        for (data, rms) in packets { onAudio?(data, rms) }
+        return packets
+    }
+    private func emit(_ packets: [[Float]]) {
+        for packet in packets {
+            let rms = sqrt(packet.reduce(Float(0)) { $0 + $1*$1 } / Float(packet.count))
+            onAudio?(packet.withUnsafeBytes { Data($0) }, rms)
+        }
     }
     private func writeDiagnostics(_ status: String) {
         guard let mixer, let diagnosticsURL else { return }
@@ -116,11 +126,32 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             "output_peak": stats.output_peak, "buffer_seconds": 0.15]
         if let data = try? JSONSerialization.data(withJSONObject: report, options: .prettyPrinted) { try? data.write(to: diagnosticsURL, options: .atomic) }
     }
-    func stop() async {
-        deactivate()
+    func stop(flushing: Bool = false) async {
+        let stopTime = now()
+        let hadTimer = timer != nil
         timer?.cancel(); timer = nil
+        if !flushing || !hadTimer { deactivate() }
         engine?.inputNode.removeTap(onBus: 0); engine?.stop(); engine = nil
         if let stream { try? await stream.stopCapture() }; stream = nil
+        if flushing, hadTimer {
+            // Drain the mixer's look-ahead and deliver the last short packet
+            // after any timer callback already running on the capture queue.
+            await withCheckedContinuation { continuation in
+                captureQueue.async { [self] in
+                    lock.lock()
+                    var packets: [[Float]] = []
+                    if active, let mixer {
+                        packets = pullAudio(until: stopTime, from: mixer)
+                        if !samples.isEmpty { packets.append(samples) }
+                        writeDiagnostics("stopped")
+                        active = false
+                    }
+                    lock.unlock()
+                    emit(packets)
+                    continuation.resume()
+                }
+            }
+        }
         clear()
     }
     private func deactivate() { lock.lock(); writeDiagnostics(active ? "stopped" : "failed"); active = false; lock.unlock() }

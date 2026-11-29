@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 final class GPUIEngine: NSObject {
     let state: AppState
     private let canvas = CaptionCanvas()
+    private lazy var dictation = Dictation(state: state)
     private var colorKey = "foreground"
     private var quitting = false
     private var stopped = false
@@ -49,6 +50,7 @@ final class GPUIEngine: NSObject {
         // GPUI 0.2.2's final quit observers have only 100 ms, so defer termination here.
         if let delegate = NSApp.delegate, let delegateClass = object_getClass(delegate) {
             let block: @convention(block) (AnyObject, NSApplication) -> UInt = { _, application in
+                engine?.dictation.shutdown()
                 if engine?.state.active != true { return NSApplication.TerminateReply.terminateNow.rawValue }
                 Task { @MainActor in
                     await engine?.state.shutdown()
@@ -61,23 +63,27 @@ final class GPUIEngine: NSObject {
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler { [weak self] in
+            self?.dictation.shutdown()
             if self?.state.active != true { NSApp.terminate(nil); return }
             Task { @MainActor in await self?.state.shutdown(); NSApp.terminate(nil) }
         }
         source.resume(); terminationSignal = source
         state.scan()
+        _ = dictation
     }
 
     func command(_ command: [String: Any]) {
         let type = command["type"] as? String ?? ""
         switch type {
         case "start":
+            guard !dictation.active else { state.error = "Finish dictation before starting captions."; return }
             // Starting never waits on the sharing question; it is under Privacy.
             loadingSince = Date(); state.start()
         case "transcribeFile": chooseAudioFile()
+        case "dictationShortcut": dictation.configure(in: mainWindow)
         case "stop": state.stop()
         case "preview": state.showPreview()
-        case "install": loadingSince = Date(); state.install()
+        case "install": if !dictation.active { loadingSince = Date(); state.install() }
         case "scan": state.scan()
         case "enableDiarization": if !state.active { state.preferences.diarizationModel = "nvidia/Nemotron-3-Diarization" }
         case "clearDiarization": if !state.active { state.preferences.diarizationModel = nil }
@@ -121,11 +127,13 @@ final class GPUIEngine: NSObject {
         case "dismissError": state.error = nil
         case "dismissNotice": state.community.status = ""
         case "quit":
+            dictation.shutdown()
             if !state.active { NSApp.terminate(nil) }
             else { Task { await state.shutdown(); NSApp.terminate(nil) } }
         case "shutdown":
             guard !quitting else { return }
             quitting = true
+            dictation.shutdown()
             if !state.active { stopped = true; dirty = true; return }
             Task { await state.shutdown(); stopped = true; dirty = true }
         default: break
@@ -164,7 +172,7 @@ final class GPUIEngine: NSObject {
         Task { @MainActor in
             await state.shutdown()
             restarting = false
-            state.start()
+            if !dictation.active { state.start() }
         }
     }
 
@@ -172,7 +180,7 @@ final class GPUIEngine: NSObject {
     private var sessionSettingsLocked: Bool { state.installing || (state.isFileSession && state.active) }
 
     private func chooseAudioFile() {
-        guard !state.active, !state.installing, let window = mainWindow, window.attachedSheet == nil else { return }
+        guard !state.active, !state.installing, !dictation.active, let window = mainWindow, window.attachedSheet == nil else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
         panel.canChooseDirectories = false
@@ -180,7 +188,7 @@ final class GPUIEngine: NSObject {
         panel.prompt = "Transcribe"
         panel.beginSheetModal(for: window) { [weak self] response in
             defer { DispatchQueue.main.async { window.makeFirstResponder(window.contentView) } }
-            guard let self, response == .OK, let url = panel.url else { return }
+            guard let self, response == .OK, !dictation.active, let url = panel.url else { return }
             loadingSince = Date()
             state.start(file: url)
         }

@@ -26,6 +26,7 @@ actions!(
         Close,
         Listen,
         TranscribeAudioFile,
+        DictationShortcut,
         Preview,
         Inspector,
         Fullscreen,
@@ -404,6 +405,9 @@ impl Render for CaptionFlow {
                     this.command(json!({"type":"transcribeFile"}), cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &DictationShortcut, _, cx| {
+                this.command(json!({"type": "dictationShortcut"}), cx)
+            }))
             .on_action(cx.listener(|this, _: &Preview, _, cx| this.preview(cx)))
             .on_action(cx.listener(|this, _: &CopyCaptions, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
@@ -495,6 +499,8 @@ fn main() {
                     MenuItem::action("Start or Stop Listening", Listen),
                     #[cfg(target_os = "macos")]
                     MenuItem::action("Transcribe Audio File…", TranscribeAudioFile),
+                    #[cfg(target_os = "macos")]
+                    MenuItem::action("Dictation Shortcut…", DictationShortcut),
                     MenuItem::action("Preview Appearance", Preview),
                     MenuItem::separator(),
                     MenuItem::action("Copy Transcript", CopyCaptions),

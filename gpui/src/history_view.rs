@@ -3,30 +3,34 @@ use crate::{
     history::{HISTORY, Summary, Transcript},
 };
 use gpui::{
-    ClipboardItem, Context, FontWeight, ParentElement, SharedString, Styled, div, prelude::*, px,
+    ClipboardItem, Context, FontWeight, ParentElement, PromptButton, PromptLevel, SharedString,
+    Styled, Window, div, prelude::*, px,
 };
 use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct HistoryView {
-    selection: Option<(Summary, Arc<Transcript>)>,
+    selection: Option<(Summary, Option<Arc<Transcript>>)>,
     copied: Option<String>,
     error: Option<String>,
 }
 
 impl HistoryView {
     fn select(&mut self, summary: Summary) {
-        self.selection = None;
         self.copied = None;
         self.error = None;
-        match HISTORY.lock().unwrap().open(&summary) {
-            Ok(transcript) => self.selection = Some((summary, transcript)),
-            Err(error) => self.error = Some(format!("Could not read transcript. {error}")),
-        }
+        let transcript = match HISTORY.lock().unwrap().open(&summary) {
+            Ok(transcript) => Some(transcript),
+            Err(error) => {
+                self.error = Some(format!("Could not read transcript. {error}"));
+                None
+            }
+        };
+        self.selection = Some((summary, transcript));
     }
 
     fn copy(&mut self, language: Option<&str>, cx: &mut Context<CaptionFlow>) {
-        let Some((_, transcript)) = &self.selection else {
+        let Some((_, Some(transcript))) = &self.selection else {
             return;
         };
         let text = match language {
@@ -41,7 +45,7 @@ impl HistoryView {
     }
 
     pub(crate) fn copy_original(&mut self, cx: &mut Context<CaptionFlow>) {
-        let Some((_, transcript)) = &self.selection else {
+        let Some((_, Some(transcript))) = &self.selection else {
             return;
         };
         if transcript.original.is_empty() {
@@ -110,6 +114,55 @@ impl CaptionFlow {
         cx.notify();
     }
 
+    fn confirm_transcript_deletion(
+        &self,
+        summary: &Summary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let detail = format!(
+            "{} · {}\n\nThis permanently removes the transcript and its translations from History.",
+            summary.source, summary.date
+        );
+        let response = window.prompt(
+            PromptLevel::Warning,
+            "Delete this transcript?",
+            Some(&detail),
+            &[PromptButton::cancel("Cancel"), PromptButton::new("Delete")],
+            cx,
+        );
+        let id = summary.id.clone();
+        cx.spawn(async move |this, cx| {
+            if matches!(response.await, Ok(1)) {
+                this.update(cx, |this, cx| {
+                    let result = HISTORY.lock().unwrap().delete(&id);
+                    if let Some(view) = &mut this.history_view {
+                        match result {
+                            Ok(next)
+                                if view
+                                    .selection
+                                    .as_ref()
+                                    .is_some_and(|(summary, _)| summary.id == id) =>
+                            {
+                                *view = HistoryView::default();
+                                if let Some(summary) = next {
+                                    view.select(summary);
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                view.error = Some(format!("Could not delete transcript. {error}"))
+                            }
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn render_history(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.history_view.as_ref().expect("history is open");
         let (entries, error) = {
@@ -117,7 +170,8 @@ impl CaptionFlow {
             (history.entries.clone(), history.error.clone())
         };
         let has_entries = !entries.is_empty();
-        let selected = view.selection.as_ref().map(|(summary, _)| &summary.id);
+        let selection = view.selection.as_ref().map(|(summary, _)| summary);
+        let selected = selection.map(|summary| &summary.id);
         let sidebar = div()
             .id("history-list")
             .w(px(285.))
@@ -164,7 +218,7 @@ impl CaptionFlow {
                         }
                     }))
             }));
-        let detail = if let Some((summary, transcript)) = &view.selection {
+        let detail = if let Some((summary, Some(transcript))) = &view.selection {
             div()
                 .id(SharedString::from(format!(
                     "history-transcript-{}",
@@ -188,6 +242,8 @@ impl CaptionFlow {
                         .map(|(language, text)| view.lane(Some(language), text, p, cx)),
                 )
                 .into_any_element()
+        } else if selection.is_some() {
+            div().flex_1().into_any_element()
         } else {
             div()
                 .flex_1()
@@ -223,8 +279,32 @@ impl CaptionFlow {
                             .child("Transcript History"),
                     )
                     .child(
-                        Self::button("close-history", "Back to live", false, false, p)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(selection.cloned(), |row, summary| {
+                                row.child(
+                                    Self::button(
+                                        "delete-transcript",
+                                        "Delete transcript…",
+                                        false,
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.confirm_transcript_deletion(&summary, window, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                Self::button("close-history", "Back to live", false, false, p)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_history(cx)),
+                                    ),
+                            ),
                     ),
             )
             .when_some(view.error.clone().or(error), |element, error| {

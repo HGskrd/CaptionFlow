@@ -144,7 +144,7 @@ fn append(transcript: &mut String, text: &str) {
 pub(crate) struct History {
     directory: Option<PathBuf>,
     active: Option<Session>,
-    latest: Option<Arc<Transcript>>,
+    latest: Option<(String, Arc<Transcript>)>,
     unsaved: HashMap<String, Arc<Transcript>>,
     pub entries: Vec<Summary>,
     pub error: Option<String>,
@@ -275,7 +275,7 @@ impl History {
             self.unsaved
                 .insert(session.summary.id.clone(), transcript.clone());
         }
-        self.latest = Some(transcript);
+        self.latest = Some((session.summary.id.clone(), transcript));
         self.entries.insert(0, session.summary);
     }
 
@@ -324,11 +324,50 @@ impl History {
         Ok(Arc::new(serde_json::from_reader(reader)?))
     }
 
+    pub fn delete(&mut self, id: &str) -> io::Result<Option<Summary>> {
+        let index = self
+            .entries
+            .iter()
+            .position(|summary| summary.id == id)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "This transcript is no longer in History.",
+                )
+            })?;
+        if !self.unsaved.contains_key(id) {
+            match fs::remove_file(self.path(&self.entries[index])?) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.unsaved.remove(id);
+        self.entries.remove(index);
+        if self
+            .latest
+            .as_ref()
+            .is_some_and(|(latest_id, _)| latest_id == id)
+        {
+            self.latest = None;
+        }
+        self.version += 1;
+        Ok(self
+            .entries
+            .get(index)
+            .or_else(|| self.entries.last())
+            .cloned())
+    }
+
     pub fn current(&self) -> Option<Arc<Transcript>> {
         self.active
             .as_ref()
             .map(|session| Arc::new(session.transcript()))
-            .or_else(|| self.latest.clone())
+            .or_else(|| {
+                self.latest
+                    .as_ref()
+                    .map(|(_, transcript)| transcript.clone())
+            })
     }
 
     pub fn has_text(&self) -> bool {
@@ -364,6 +403,47 @@ mod tests {
 
     fn event(history: &mut History, json: serde_json::Value) {
         history.receive(serde_json::from_value(json).unwrap());
+    }
+
+    #[test]
+    fn deletes_only_the_selected_transcript_and_clears_its_cached_copy() {
+        let directory =
+            env::temp_dir().join(format!("captionflow-delete-test-{}", std::process::id()));
+        let mut history = History::load(Some(directory.clone()));
+        for source in ["Keep", "Delete"] {
+            history.receive(Event::Begin {
+                source: source.into(),
+                date: "Today".into(),
+            });
+            history.receive(Event::Source {
+                caption_id: "1".into(),
+                revision: 1,
+                text: format!("{source} this transcript."),
+                final_text: true,
+            });
+            history.receive(Event::End);
+        }
+        let selected = history.entries[0].clone();
+        assert_eq!(
+            history.current().unwrap().original,
+            "Delete this transcript."
+        );
+        assert_eq!(
+            history.delete(&selected.id).unwrap().unwrap().source,
+            "Keep"
+        );
+        assert!(history.current().is_none());
+        assert!(!history.path(&selected).unwrap().exists());
+
+        let reopened = History::load(Some(directory.clone()));
+        let [remaining] = reopened.entries.as_slice() else {
+            panic!("expected one remaining transcript");
+        };
+        assert_eq!(
+            reopened.open(remaining).unwrap().original,
+            "Keep this transcript."
+        );
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

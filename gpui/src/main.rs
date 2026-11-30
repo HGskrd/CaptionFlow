@@ -45,6 +45,9 @@ actions!(
         CheckForUpdates
     ]
 );
+#[cfg(target_os = "macos")]
+actions!(captionflow, [Hide]);
+
 #[derive(Clone, Copy)]
 struct Palette {
     background: Hsla,
@@ -479,6 +482,8 @@ fn main() {
     Application::new().run(|cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-h", Hide, None),
             KeyBinding::new("cmd-w", Close, Some("CaptionFlow")),
             KeyBinding::new("cmd-r", Listen, Some("CaptionFlow")),
             #[cfg(target_os = "macos")]
@@ -505,6 +510,8 @@ fn main() {
             app_menu_items.push(MenuItem::action("Check for Updates…", CheckForUpdates));
         }
         app_menu_items.push(MenuItem::separator());
+        #[cfg(target_os = "macos")]
+        app_menu_items.push(MenuItem::action("Hide CaptionFlow", Hide));
         app_menu_items.push(MenuItem::action("Quit CaptionFlow", Quit));
         cx.set_menus(vec![
             Menu {
@@ -555,6 +562,8 @@ fn main() {
         let engine = Rc::new(Engine::load(&library).expect("load the bundled CaptionFlow engine"));
         let quit_engine = engine.clone();
         cx.on_action(move |_: &Quit, _| quit_engine.command(json!({"type":"quit"})));
+        #[cfg(target_os = "macos")]
+        cx.on_action(|_: &Hide, cx| cx.hide());
         let smoke_test = std::env::args().any(|arg| arg == "--smoke-test");
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         cx.open_window(

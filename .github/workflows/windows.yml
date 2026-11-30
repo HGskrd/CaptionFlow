@@ -14,6 +14,11 @@ on:
         description: Reuse a GPUI-Windows artifact from a prior run with identical GPUI sources (optional)
         required: false
         type: string
+      offline_models:
+        description: Also assemble the self-contained offline portable ZIP with bundled models
+        required: false
+        default: false
+        type: boolean
   push:
     branches: [main]
     tags: ['v*']
@@ -110,12 +115,20 @@ jobs:
         run: |
           VERSION=$(python -c 'import json; print(json.load(open("Sources/CaptionFlow/Resources/worker/release.json"))["version"])')
           makensis -DVERSION="$VERSION" -DPAYLOAD="$PWD/dist/windows-staging/CaptionFlow" -DOUTPUT="$PWD/dist/CaptionFlow-Setup-All-in-One.exe" packaging/windows.nsi
+      - name: Build offline portable ZIP
+        if: inputs.offline_models == true
+        run: python scripts/build-windows.py --offline-models
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: CaptionFlow-Windows
           path: |
             dist/CaptionFlow-Setup-All-in-One.exe
             dist/CaptionFlow-Windows-x64.zip
+      - uses: actions/upload-artifact@v7.0.2
+        if: inputs.offline_models == true
+        with:
+          name: CaptionFlow-Windows-Offline
+          path: dist/CaptionFlow-Windows-x64-Offline.zip
   test:
     if: always() && inputs.diagnose_run == '' && (inputs.package_run != '' || needs.build.result == 'success')
     timeout-minutes: 15

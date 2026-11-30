@@ -53,7 +53,7 @@ class Window(QMainWindow):
         controls = QHBoxLayout(); layout.addLayout(controls)
         self.backend = QComboBox(); self.backend.addItems(compute_backends())
         controls.addWidget(QLabel("Compute / translation")); controls.addWidget(self.backend)
-        self.setup = QPushButton("Download / verify models"); self.setup.clicked.connect(self.install_models); controls.addWidget(self.setup)
+        self.setup = QPushButton("Verify local models" if self.feedback.offline_only else "Download / verify models"); self.setup.clicked.connect(self.install_models); controls.addWidget(self.setup)
         self.input = QComboBox()
         for label, mode in (("Microphone + call audio", "mixed"), ("Microphone", "microphone"), ("System audio", "system")):
             if os.name == "nt" or sys.platform.startswith("linux") or mode == "microphone": self.input.addItem(label, mode)
@@ -110,6 +110,7 @@ class Window(QMainWindow):
         self.benchmark = QPushButton("Start / resume benchmark"); self.benchmark.clicked.connect(self.start_benchmark); bench.addWidget(self.benchmark)
         self.export = QPushButton("Export diagnostics / results…"); self.export.clicked.connect(self.export_bundle); bench.addWidget(self.export)
         self.privacy = QPushButton("Privacy / sharing…"); self.privacy.clicked.connect(self.change_consent); bench.addWidget(self.privacy)
+        if self.feedback.offline_only: self.privacy.hide()
         self.update = QPushButton("Update available"); self.update.clicked.connect(self.get_update); self.update.hide(); bench.addWidget(self.update)
         self.fullscreen = QPushButton("Full screen · F11"); self.fullscreen.clicked.connect(self.toggle_fullscreen); bench.addWidget(self.fullscreen)
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(200); self.log.setMaximumHeight(140); layout.addWidget(self.log)
@@ -152,6 +153,9 @@ class Window(QMainWindow):
             self.sync_feedback()
 
     def change_consent(self):
+        if self.feedback.offline_only:
+            self.status("Offline package: local-only mode is always on.")
+            return
         if self.feedback.allowed:
             if QMessageBox.question(self, "Disable sharing?", "Disable all internet access and delete this installation's uploaded reports?", defaultButton=QMessageBox.No) == QMessageBox.Yes:
                 try: self.feedback.revoke()
@@ -426,7 +430,7 @@ class Window(QMainWindow):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", default=str(Path(__file__).parent / "data"))
+    parser.add_argument("--data", default=str(default_data_directory()))
     parser.add_argument("--smoke-test", action="store_true")
     args = parser.parse_args()
     if sys.platform == "win32":

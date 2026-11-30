@@ -11,9 +11,12 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'portable'))
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
+import common
 from gpui_engine import Backend, LANGUAGES
 from common import WorkerSession
+import runtime_assets
+import zipfile
 
 APP = QApplication.instance() or QApplication([])
 
@@ -99,6 +102,144 @@ class GPUIBackendTests(unittest.TestCase):
             self.assertLess(time.monotonic()-started,2)
         finally:
             if process.poll() is None: process.kill();process.wait()
+
+    def test_windows_default_data_directory_prefers_portable_and_env_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'portable').mkdir()
+            with patch.object(common, 'ROOT', root), \
+                 patch.object(common.sys, 'platform', 'win32'), \
+                 patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'AppDataLocal'), 'CAPTIONFLOW_DATA': ''}, clear=False):
+                self.assertEqual(common.default_data_directory(), root / 'portable' / 'data')
+                (root / 'Uninstall.exe').write_bytes(b'MZ')
+                self.assertEqual(common.default_data_directory(), root / 'AppDataLocal' / 'CaptionFlow')
+            with patch.object(common, 'ROOT', root), \
+                 patch.dict(os.environ, {'CAPTIONFLOW_DATA': str(root / 'ExplicitData')}, clear=False):
+                self.assertEqual(common.default_data_directory(), root / 'ExplicitData')
+
+    def _populate_offline_windows_assets(self, data_dir, backends=('vulkan', 'cpu')):
+        data = Path(data_dir)
+        downloads = data / 'downloads'
+        models_dir = data / 'models'
+        downloads.mkdir(parents=True, exist_ok=True)
+        models_dir.mkdir(parents=True, exist_ok=True)
+        (data / 'offline-only.json').write_text(json.dumps({'offline_only': True}), encoding='utf-8')
+        nemo_hashes = {}
+        llama_assets = {}
+        for backend in backends:
+            key = f'windows-x86_64-{backend}'
+            nemo_zip = downloads / f'nemo-speech-{runtime_assets.NEMO_VERSION}-{key}.zip'
+            with zipfile.ZipFile(nemo_zip, 'w') as zf:
+                zf.writestr('nemo/bin/nemo-speech.exe', b'MZ')
+                zf.writestr('nemo/bin/nemo-speech', b'ELF')
+            nemo_hashes[key] = runtime_assets.sha256(nemo_zip)
+            suffix = runtime_assets.LLAMA_ASSETS[key][0]
+            llama_zip = downloads / f'llama-{runtime_assets.LLAMA_TAG}-bin-{suffix}'
+            with zipfile.ZipFile(llama_zip, 'w') as zf:
+                zf.writestr('llama/llama-server.exe', b'MZ')
+                zf.writestr('llama/llama-server', b'ELF')
+            llama_assets[key] = (suffix, runtime_assets.sha256(llama_zip))
+        models = {}
+        for name, spec in runtime_assets.MODELS.items():
+            model_file = models_dir / spec['file']
+            model_file.write_bytes(f'fake-{name}'.encode())
+            models[name] = {**spec, 'sha256': runtime_assets.sha256(model_file)}
+        return nemo_hashes, llama_assets, models
+
+    def _wait_backend(self, backend, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            APP.processEvents()
+            if backend.task is None or not backend.task.is_alive():
+                APP.processEvents()
+                if backend.activity != 'setup':
+                    return
+            time.sleep(0.02)
+        self.fail('Timed out waiting for backend background task')
+
+    def test_offline_bundle_auto_verifies_hides_downloads_and_skips_consent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            nemo_hashes, llama_assets, models = self._populate_offline_windows_assets(directory)
+            with patch.object(sys, 'platform', 'win32'), \
+                 patch.object(runtime_assets, 'platform_key', return_value='windows-x86_64'), \
+                 patch.dict(runtime_assets.NEMO_HASHES, nemo_hashes), \
+                 patch.dict(runtime_assets.LLAMA_ASSETS, llama_assets), \
+                 patch.object(runtime_assets, 'MODELS', models), \
+                 patch.object(common, 'doctor', return_value={'requested': 'vulkan'}), \
+                 patch.object(QMessageBox, 'question', side_effect=AssertionError('Consent dialog must not open')), \
+                 patch('urllib.request.urlopen', side_effect=AssertionError('Network must not be used')):
+                backend = Backend(directory, auto_prepare=False)
+                backend.prepare_local_models()
+                self._wait_backend(backend)
+                state = backend.snapshot()
+                self.assertTrue(state['offlineOnly'])
+                self.assertFalse(state['online'])
+                self.assertTrue(state['installed'])
+                self.assertEqual(state['notice'], '')
+                self.assertEqual(state['error'], '')
+                model_fields = {f['key']: f for f in state['sections'][2][0]['fields']}
+                self.assertEqual(model_fields['installed']['value'], 'Ready')
+                self.assertNotIn('install', model_fields)
+                self.assertNotIn('enableDiarization', model_fields)
+                self.assertEqual([o['value'] for o in model_fields['speech']['options']], ['nemotron'])
+                backend.command({'type': 'privacy'})
+                self.assertIn('local-only', backend.snapshot()['notice'].lower())
+                backend.deleteLater(); APP.processEvents()
+
+    def test_offline_auto_setup_falls_back_from_vulkan_to_cpu(self):
+        with tempfile.TemporaryDirectory() as directory:
+            nemo_hashes, llama_assets, models = self._populate_offline_windows_assets(directory)
+            def fake_doctor(config):
+                if config['native_backend'] == 'vulkan':
+                    raise RuntimeError('vulkan is unavailable')
+                return {'requested': 'cpu'}
+            with patch.object(sys, 'platform', 'win32'), \
+                 patch.object(runtime_assets, 'platform_key', return_value='windows-x86_64'), \
+                 patch.dict(runtime_assets.NEMO_HASHES, nemo_hashes), \
+                 patch.dict(runtime_assets.LLAMA_ASSETS, llama_assets), \
+                 patch.object(runtime_assets, 'MODELS', models), \
+                 patch.object(common, 'doctor', side_effect=fake_doctor), \
+                 patch('urllib.request.urlopen', side_effect=AssertionError('Network must not be used')):
+                backend = Backend(directory, auto_prepare=False)
+                self.assertEqual(backend.backend.currentText(), 'Vulkan')
+                backend.prepare_local_models()
+                self._wait_backend(backend)
+                state = backend.snapshot()
+                self.assertTrue(state['installed'])
+                self.assertEqual(backend.backend.currentText(), 'CPU')
+                self.assertIn('CPU', state['notice'])
+                self.assertEqual(state['error'], '')
+                self.assertTrue((Path(directory) / 'configuration-cpu.json').is_file())
+                saved = json.loads((Path(directory) / 'gpui-preferences.json').read_text(encoding='utf-8'))
+                self.assertEqual(saved['backend'], 'CPU')
+                backend.deleteLater(); APP.processEvents()
+
+    def test_moved_portable_folder_detects_stale_config_and_reconfigures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            nemo_hashes, llama_assets, models = self._populate_offline_windows_assets(directory)
+            stale = {
+                'cache_dir': str(Path(directory) / 'old-location' / 'models'),
+                'native_sdk': str(Path(directory) / 'old-location' / 'runtimes' / 'nemo'),
+                'speech_model': str(Path(directory) / 'old-location' / 'models' / 'nemotron.gguf'),
+            }
+            (Path(directory) / 'configuration-vulkan.json').write_text(json.dumps(stale), encoding='utf-8')
+            with patch.object(sys, 'platform', 'win32'), \
+                 patch.object(runtime_assets, 'platform_key', return_value='windows-x86_64'), \
+                 patch.dict(runtime_assets.NEMO_HASHES, nemo_hashes), \
+                 patch.dict(runtime_assets.LLAMA_ASSETS, llama_assets), \
+                 patch.object(runtime_assets, 'MODELS', models), \
+                 patch.object(common, 'doctor', return_value={'requested': 'vulkan'}), \
+                 patch('urllib.request.urlopen', side_effect=AssertionError('Network must not be used')):
+                backend = Backend(directory, auto_prepare=False)
+                self.assertFalse(backend.config_is_current())
+                self.assertFalse(backend.snapshot()['installed'])
+                backend.prepare_local_models()
+                self._wait_backend(backend)
+                self.assertTrue(backend.config_is_current())
+                self.assertTrue(backend.snapshot()['installed'])
+                rebuilt = json.loads((Path(directory) / 'configuration-vulkan.json').read_text(encoding='utf-8'))
+                self.assertEqual(Path(rebuilt['cache_dir']).resolve(), (Path(directory) / 'models').resolve())
+                backend.deleteLater(); APP.processEvents()
 
 
 if __name__=='__main__': unittest.main()

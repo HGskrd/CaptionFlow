@@ -21,9 +21,29 @@ def compute_backends():
 
 
 def default_data_directory():
+    override = os.environ.get("CAPTIONFLOW_DATA", "").strip()
+    if override:
+        return Path(override)
     if sys.platform.startswith("linux"):
         return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "captionflow"
+    if sys.platform == "win32":
+        if (ROOT / "Uninstall.exe").exists():
+            return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "CaptionFlow"
+        return ROOT / "portable" / "data"
     return Path(__file__).parent / "data"
+
+
+def is_offline_bundle(directory=None):
+    candidates = [ROOT / "portable/data/offline-only.json"]
+    if directory is not None:
+        candidates.insert(0, Path(directory) / "offline-only.json")
+    for path in candidates:
+        try:
+            if path.is_file() and json.loads(path.read_text(encoding="utf-8")).get("offline_only") is True:
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
 
 
 def system_audio_label():

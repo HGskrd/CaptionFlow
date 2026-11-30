@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from common import WORKER_DIR, redact
+from common import WORKER_DIR, is_offline_bundle, redact
 
 BASE_URL = "https://h.gskrd.me/apps/captionflow"
 _release = json.loads((WORKER_DIR / "release.json").read_text())
@@ -34,10 +34,14 @@ class Feedback:
         self.directory = Path(directory)
         self.path = self.directory / "network-consent.json"
         self.lock = threading.RLock()
-        self.state = json.loads(self.path.read_text()) if self.path.exists() else {"consent": None}
+        self.offline_only = is_offline_bundle(self.directory)
+        if self.offline_only:
+            self.state = {"consent": False, "consent_version": 1}
+        else:
+            self.state = json.loads(self.path.read_text()) if self.path.exists() else {"consent": None}
 
     @property
-    def allowed(self): return self.state.get("consent") is True
+    def allowed(self): return False if self.offline_only else self.state.get("consent") is True
 
     def save(self):
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -48,7 +52,7 @@ class Feedback:
 
     def consent(self, enabled):
         with self.lock:
-            self.state["consent"] = bool(enabled)
+            self.state["consent"] = False if self.offline_only else bool(enabled)
             self.state["consent_version"] = 1
             self.save()
 

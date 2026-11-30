@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
-    env,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -13,24 +12,7 @@ pub(crate) static HISTORY: LazyLock<Mutex<History>> =
     LazyLock::new(|| Mutex::new(History::load(directory())));
 
 fn directory() -> Option<PathBuf> {
-    let home =
-        || env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let data = if cfg!(target_os = "macos") {
-        home()?.join("Library/Application Support/CaptionFlow/GPUI")
-    } else if cfg!(windows) {
-        env::var_os("LOCALAPPDATA")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(home)?
-            .join("CaptionFlow")
-    } else {
-        env::var_os("XDG_DATA_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| Some(home()?.join(".local/share")))?
-            .join("captionflow")
-    };
-    Some(data.join("transcripts"))
+    Some(crate::paths::data_directory()?.join("transcripts"))
 }
 
 #[derive(Deserialize)]
@@ -400,6 +382,7 @@ fn read_summary(path: &Path) -> io::Result<Summary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
 
     fn event(history: &mut History, json: serde_json::Value) {
         history.receive(serde_json::from_value(json).unwrap());

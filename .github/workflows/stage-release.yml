@@ -74,6 +74,7 @@ jobs:
           gh release upload "v$RELEASE_VERSION" --clobber \
             dist/stage-release/CaptionFlow-Setup.exe \
             dist/stage-release/CaptionFlow-Setup-All-in-One.exe \
+            dist/stage-release/CaptionFlow-Windows-x64.zip \
             dist/stage-release/CaptionFlow-Linux-x86_64.tar.gz \
             dist/stage-release/captionflow-bin-*.pkg.tar.zst \
             dist/stage-release/PKGBUILD dist/stage-release/SHA256SUMS.txt

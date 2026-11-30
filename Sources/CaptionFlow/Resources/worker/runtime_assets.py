@@ -58,9 +58,13 @@ def sha256(path):
 def download(url, path, expected, progress=print, allow_network=True):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and sha256(path) == expected:
-        return path
-    if not allow_network:
+    if path.exists():
+        progress(f"Verifying {path.name}…")
+        if sha256(path) == expected:
+            return path
+        if not allow_network:
+            raise PermissionError(f"Local-only mode: {path.name} failed checksum verification; re-extract or replace the offline file")
+    elif not allow_network:
         raise PermissionError(f"Local-only mode: supply {path.name} offline, or enable online participation")
     partial = path.with_suffix(path.suffix + ".partial")
     offset = partial.stat().st_size if partial.exists() else 0

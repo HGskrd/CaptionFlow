@@ -15,7 +15,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'Sources/CaptionFlow/Resources/worker'))
-from runtime_assets import NEMO_HASHES, NEMO_VERSION, LLAMA_ASSETS, LLAMA_TAG, download, sha256
+from runtime_assets import NEMO_HASHES, NEMO_VERSION, LLAMA_ASSETS, LLAMA_TAG, MODELS, download, sha256
 
 
 def verify_windows_dependencies(wheels):
@@ -105,30 +105,70 @@ def build(output, offline_models=False):
         download(f'https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/{name}', downloads / name, digest)
         shutil.copy2(downloads / name, data / name)
     if offline_models:
-        shutil.copytree(ROOT / 'dist/portable-data/models', staging / 'portable/data/models')
+        models_cache = ROOT / 'dist/portable-data/models'
+        models_staging = staging / 'portable/data/models'
+        models_staging.mkdir(parents=True, exist_ok=True)
+        for spec in MODELS.values():
+            cached = download(
+                f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{spec['file']}",
+                models_cache / spec['file'],
+                spec['sha256'],
+            )
+            shutil.copy2(cached, models_staging / spec['file'])
+        (staging / 'portable/data/offline-only.json').write_text(
+            json.dumps({'offline_only': True}, indent=2) + '\n', encoding='utf-8'
+        )
+        (staging / 'portable/data/network-consent.json').write_text(
+            json.dumps({'consent': False, 'consent_version': 1}, indent=2) + '\n', encoding='utf-8'
+        )
     shutil.copy2(ROOT / 'dist/CaptionFlowGPUI.exe', staging / 'CaptionFlowGPUI.exe')
     # Setup will rebuild absolute configuration paths on the recipient's machine.
     launcher = [
         '@echo off', 'cd /d "%~dp0"',
         'set "CAPTIONFLOW_DATA=%~dp0portable\\data"',
-        'if exist "%LOCALAPPDATA%\\CaptionFlow\\network-consent.json" set "CAPTIONFLOW_DATA=%LOCALAPPDATA%\\CaptionFlow"',
         'if not exist "%CAPTIONFLOW_DATA%" mkdir "%CAPTIONFLOW_DATA%"',
         'start "" "CaptionFlowGPUI.exe"',
-        'if errorlevel 1 (echo CaptionFlow could not start. See "%CAPTIONFLOW_DATA%\\launcher.log" & pause)',
+        'if errorlevel 1 (echo CaptionFlow could not start. See "%CAPTIONFLOW_DATA%\\CaptionFlow-engine.log" & pause)',
     ]
     (staging / 'Start CaptionFlow.cmd').write_bytes(('\r\n'.join(launcher)+'\r\n').encode('utf-8'))
-    (staging / 'README.txt').write_text('CaptionFlow Windows x64 preview\n\nExtract the entire ZIP before opening Start CaptionFlow.cmd. No Python or CUDA installation is required. A current Vulkan-capable graphics driver is required for GPU mode. Choose CPU if Vulkan is unavailable.\n\nFirst launch asks whether to participate online. No means no internet access: supply the pinned models offline, then click Download / verify models to configure cached files. Yes permits downloads, diagnostic metrics and signed update checks. No audio or transcript uploads.\n\nClick Download / verify models, then Start listening. Choose Microphone + call audio for a single mixed transcription stream. Speaker echo cancellation is enabled; headphones are recommended for the first test. Windows hardware capture and GPU performance still need validation on your machine.\n\nClick Start / resume benchmark. Choose Until I stop, Quick (5 minutes), 30 minutes or Overnight (8 hours). Setup and CPU fallback are automatic. Stop saves partial results; matching runs resume. Failed profiles are skipped. Keep the laptop plugged in with its lid open. Export diagnostics / results creates a ZIP for asynchronous troubleshooting. Keep portable/data when moving to a new release.\n\nInstaller startup and automated audio tests run on Windows CI. Physical device and driver behavior require testing. Third-party licenses are included in the embedded Python, wheels and runtime archives.\n')
+    if offline_models:
+        readme = (
+            'CaptionFlow Windows x64 — Offline Portable Edition\n\n'
+            'Extract the entire ZIP to a writable folder (for example C:\\Users\\you\\CaptionFlow), then open CaptionFlowGPUI.exe or Start CaptionFlow.cmd. '
+            'No installation, administrator rights, Python, CUDA, or internet access are required.\n\n'
+            'Everything stays inside this folder (portable\\data): bundled models, settings, logs, and saved transcripts are never written to AppData.\n\n'
+            'On first launch, CaptionFlow automatically verifies the bundled models and selects Vulkan GPU mode (falling back to CPU automatically if Vulkan is unavailable). '
+            'Once it shows "Ready to listen", click Start listening. Choose Microphone + call audio for a single mixed transcription stream.\n\n'
+            'If Windows warns about downloaded files, right-click the ZIP before extracting, open Properties, and check Unblock.\n\n'
+            'Third-party licenses are included in the embedded Python, wheels and runtime archives.\n'
+        )
+    else:
+        readme = (
+            'CaptionFlow Windows x64 portable\n\n'
+            'Extract the entire ZIP before opening CaptionFlowGPUI.exe or Start CaptionFlow.cmd. No installation, administrator rights, Python or CUDA installation is required. '
+            'Everything stays inside portable\\data in the extracted folder. A current Vulkan-capable graphics driver is required for GPU mode; choose CPU if Vulkan is unavailable.\n\n'
+            'First launch asks whether to participate online. No means no internet access: supply the pinned models offline in portable\\data\\models and CaptionFlow will verify them automatically. '
+            'Yes permits downloads, diagnostic metrics and signed update checks. No audio or transcript uploads.\n\n'
+            'Click Download / verify models, then Start listening. Choose Microphone + call audio for a single mixed transcription stream. Speaker echo cancellation is enabled; headphones are recommended for the first test. '
+            'Keep portable\\data when moving to a new release.\n\n'
+            'Installer startup and automated audio tests run on Windows CI. Physical device and driver behavior require testing. Third-party licenses are included in the embedded Python, wheels and runtime archives.\n'
+        )
+    (staging / 'README.txt').write_text(readme, encoding='utf-8')
     lock_path.write_text(json.dumps(lock, indent=2) + '\n')
     (staging / 'dependency-sha256.json').write_text(json.dumps(lock, indent=2))
     output = Path(output).resolve(); output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=3) as bundle:
         for path in sorted(staging.rglob('*')):
-            if path.is_file(): bundle.write(path, 'CaptionFlow/' + str(path.relative_to(staging)))
+            if path.is_file():
+                compression = zipfile.ZIP_STORED if path.suffix.lower() in ('.gguf', '.zip') else zipfile.ZIP_DEFLATED
+                bundle.write(path, 'CaptionFlow/' + path.relative_to(staging).as_posix(), compress_type=compression)
     print(json.dumps({'artifact':str(output),'sha256':sha256(output),'size':output.stat().st_size}))
 
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output',default=str(ROOT/'dist/CaptionFlow-Windows-x64.zip'))
+    parser.add_argument('--output',default=None)
     parser.add_argument('--offline-models',action='store_true')
-    args=parser.parse_args(); build(args.output,args.offline_models)
+    args=parser.parse_args()
+    output = args.output or str(ROOT / ('dist/CaptionFlow-Windows-x64-Offline.zip' if args.offline_models else 'dist/CaptionFlow-Windows-x64.zip'))
+    build(output,args.offline_models)

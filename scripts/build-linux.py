@@ -77,6 +77,12 @@ def build(output, offline_models=False, python_version="3.14", gpui_binary=None)
                 target = staging / "portable/data/models" / source.name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
+            (staging / "portable/data/offline-only.json").write_text(
+                json.dumps({"offline_only": True}, indent=2) + "\n", encoding="utf-8"
+            )
+            (staging / "portable/data/network-consent.json").write_text(
+                json.dumps({"consent": False, "consent_version": 1}, indent=2) + "\n", encoding="utf-8"
+            )
         manifest = {str(p.relative_to(staging)): sha256(p) for p in sorted(staging.rglob("*")) if p.is_file()}
         (staging / "dependency-sha256.json").write_text(json.dumps(manifest, indent=2) + "\n")
         with tarfile.open(output, "w:gz") as archive:

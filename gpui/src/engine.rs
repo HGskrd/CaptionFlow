@@ -90,10 +90,6 @@ mod portable {
     }
     impl Engine {
         pub fn load(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-            let log = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(std::env::temp_dir().join("CaptionFlow-engine.log"))?;
             #[cfg(target_os = "linux")]
             let python = std::env::var_os("CAPTIONFLOW_PYTHON")
                 .ok_or("Launch CaptionFlow using start-captionflow.sh after setup")?;
@@ -103,6 +99,16 @@ mod portable {
             let root = source_root.as_deref().map(Path::new).unwrap_or(root);
             #[cfg(not(target_os = "linux"))]
             let python = root.join("python/python.exe");
+            let data_dir = crate::paths::data_directory_for(Some(root));
+            let log_path = data_dir
+                .as_ref()
+                .filter(|dir| std::fs::create_dir_all(dir.as_path()).is_ok())
+                .map(|dir| dir.join("CaptionFlow-engine.log"))
+                .unwrap_or_else(|| std::env::temp_dir().join("CaptionFlow-engine.log"));
+            let log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)?;
             let mut command = Command::new(python);
             command
                 .arg("-u")
@@ -111,6 +117,14 @@ mod portable {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(log);
+            if std::env::var_os("CAPTIONFLOW_DATA").is_none_or(|value| value.is_empty())
+                && let Some(dir) = &data_dir
+            {
+                command.env("CAPTIONFLOW_DATA", dir);
+            }
+            if std::env::args().any(|arg| arg == "--smoke-test") {
+                command.env("CAPTIONFLOW_SMOKE_TEST", "1");
+            }
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;

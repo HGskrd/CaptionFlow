@@ -1,6 +1,6 @@
 # Maintainer: CaptionFlow maintainers <https://github.com/HGskrd/CaptionFlow>
 pkgname=captionflow-bin
-pkgver=0.4.8
+pkgver=0.4.9
 pkgrel=1
 pkgdesc='Private live captions and translation with a GPUI interface (Linux preview)'
 arch=('x86_64')
@@ -21,7 +21,7 @@ conflicts=('captionflow')
 # Preserve the tested upstream ELF files. Debug symbols were disabled upstream.
 options=('!strip' '!debug')
 source=("CaptionFlow-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/CaptionFlow-Linux-x86_64.tar.gz")
-sha256sums=('59e7cd28034c6120d610a6ba6021c5abdeab7258dd00b7c781c2e8cc9abb09e3')
+sha256sums=('7543bd831174043cb6ddaeb53028eaa64fa0f0e074746551ca0b8eb51279a831')
 
 check() {
   # Check the upstream identity without executing the app during packaging.

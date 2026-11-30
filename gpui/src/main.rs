@@ -6,6 +6,7 @@ mod engine;
 mod focus;
 mod history;
 mod history_view;
+mod paths;
 mod updater;
 use engine::Engine;
 use gpui::{
@@ -138,9 +139,15 @@ struct CaptionFlow {
     updates: updater::Updates,
     update_status: updater::Status,
     installing_update: bool,
+    offline_only: bool,
 }
 impl CaptionFlow {
-    fn new(window: &mut Window, cx: &mut Context<Self>, engine: Rc<Engine>) -> Self {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        engine: Rc<Engine>,
+        offline_only: bool,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
         let state = engine.poll().unwrap_or(json!({}));
@@ -166,6 +173,7 @@ impl CaptionFlow {
             updates: updater::Updates::new(),
             update_status: Default::default(),
             installing_update: false,
+            offline_only,
         }
     }
     fn start_polling(cx: &mut Context<Self>) {
@@ -197,7 +205,9 @@ impl CaptionFlow {
                         if this.controls_shown != this.controls_visible() {
                             cx.notify();
                         }
-                        this.updates.set_online(this.flag("online"));
+                        this.updates.set_online(
+                            !this.offline_only && !this.flag("offlineOnly") && this.flag("online"),
+                        );
                         let status = this.updates.status();
                         if this.update_status != status {
                             this.update_status = status;
@@ -247,6 +257,9 @@ impl CaptionFlow {
         self.command(json!({"type": if active { "stop" } else { "start" }}), cx);
     }
     fn update_app(&mut self, cx: &mut Context<Self>) {
+        if self.offline_only || self.flag("offlineOnly") {
+            return;
+        }
         match self.update_status.phase.as_str() {
             "available" => self.updates.download(),
             "ready" => {
@@ -412,9 +425,11 @@ impl Render for CaptionFlow {
             .on_action(cx.listener(|this, _: &CopyCaptions, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
             .on_action(cx.listener(|this, _: &Inspector, _, cx| this.toggle_panel(cx)))
-            .on_action(
-                cx.listener(|this, _: &Privacy, _, cx| this.command(json!({"type":"privacy"}), cx)),
-            )
+            .on_action(cx.listener(|this, _: &Privacy, _, cx| {
+                if !this.offline_only && !this.flag("offlineOnly") {
+                    this.command(json!({"type":"privacy"}), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Settings, _, cx| this.show_tab(2, cx)))
             .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &Close, _, cx| this.request_quit(cx)))
@@ -482,16 +497,19 @@ fn main() {
             KeyBinding::new("cmd-4", ShowLanguages, Some("CaptionFlow")),
             KeyBinding::new("cmd-5", ShowModels, Some("CaptionFlow")),
         ]);
+        let executable = std::env::current_exe().expect("app executable path");
+        let offline_only = paths::is_offline_only(executable.parent());
+        let mut app_menu_items = vec![MenuItem::action("Settings…", Settings)];
+        if !offline_only {
+            app_menu_items.push(MenuItem::action("Privacy & Sharing…", Privacy));
+            app_menu_items.push(MenuItem::action("Check for Updates…", CheckForUpdates));
+        }
+        app_menu_items.push(MenuItem::separator());
+        app_menu_items.push(MenuItem::action("Quit CaptionFlow", Quit));
         cx.set_menus(vec![
             Menu {
                 name: "CaptionFlow".into(),
-                items: vec![
-                    MenuItem::action("Settings…", Settings),
-                    MenuItem::action("Privacy & Sharing…", Privacy),
-                    MenuItem::action("Check for Updates…", CheckForUpdates),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit CaptionFlow", Quit),
-                ],
+                items: app_menu_items,
             },
             Menu {
                 name: "Session".into(),
@@ -527,7 +545,6 @@ fn main() {
                 items: vec![MenuItem::action("Close Window", Close)],
             },
         ]);
-        let executable = std::env::current_exe().expect("app executable path");
         #[cfg(target_os = "macos")]
         let library = executable
             .parent()
@@ -552,7 +569,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| CaptionFlow::new(window, cx, engine));
+                let view = cx.new(|cx| CaptionFlow::new(window, cx, engine, offline_only));
                 view.update(cx, |_, cx| CaptionFlow::start_polling(cx));
                 if smoke_test {
                     view.update(cx, |this, cx| {

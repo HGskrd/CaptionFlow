@@ -85,6 +85,30 @@ try {
     }
     if (Test-Path -LiteralPath (Join-Path $work 'phonon-offline.json')) { Copy-Item -LiteralPath (Join-Path $work 'phonon-offline.json') -Destination (Join-Path $Directory 'phonon-offline.json') }
     Uninstall
+    $portableZip = Join-Path $Directory 'CaptionFlow-Windows-x64.zip'
+    if (Test-Path -LiteralPath $portableZip) {
+        $portableExtract = Join-Path $work 'Portable App'
+        Expand-Archive -LiteralPath $portableZip -DestinationPath $portableExtract -Force
+        $portableApp = Join-Path $portableExtract 'CaptionFlow'
+        $portableData = Join-Path $portableApp 'portable\data'
+        $isolatedLocalAppData = Join-Path $work 'UnusedLocalAppData'
+        New-Item -ItemType Directory -Path $isolatedLocalAppData -Force | Out-Null
+        $previousLocalAppData = $env:LOCALAPPDATA
+        $env:LOCALAPPDATA = $isolatedLocalAppData
+        $env:CAPTIONFLOW_SMOKE_EVIDENCE = Join-Path $work 'portable-smoke.json'
+        try {
+            $p = Start-Process -FilePath (Join-Path $portableApp 'CaptionFlowGPUI.exe') -ArgumentList '--smoke-test' -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'Portable GPUI smoke timed out' }
+            if ($p.ExitCode -ne 0) { throw 'Portable GPUI launch failed' }
+            $e = Get-Content -LiteralPath $env:CAPTIONFLOW_SMOKE_EVIDENCE | ConvertFrom-Json
+            if (-not $e.preview -or -not $e.shutdown_received -or $e.original_characters -lt 1) { throw 'Portable caption preview/shutdown failed' }
+            if (-not (Test-Path -LiteralPath (Join-Path $portableData 'CaptionFlow-engine.log'))) { throw 'Portable engine log was not written inside portable\data' }
+            if (Test-Path -LiteralPath (Join-Path $isolatedLocalAppData 'CaptionFlow')) { throw 'Portable launch wrote into LOCALAPPDATA' }
+        } finally {
+            $env:LOCALAPPDATA = $previousLocalAppData
+            Remove-Item Env:CAPTIONFLOW_SMOKE_EVIDENCE -ErrorAction SilentlyContinue
+        }
+    }
     @{ portable_tests_verified=$true; same_installed_files=$true; installed_file_count=$full.Count; normal_preview=$true; all_in_one_preview=$true; uninstallation_verified=$true; user_data_preserved=$true; tampered_download_rejected=$true; all_in_one_code_verified=$true } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Directory 'installer-test-report.json')
 } finally {
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }

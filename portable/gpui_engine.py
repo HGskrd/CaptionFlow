@@ -18,13 +18,13 @@ from PySide6.QtGui import QFont, QFontMetricsF, QIcon
 from PySide6.QtWidgets import QApplication
 from app import Window
 from caption_display import CaptionPane
-from common import WORKER_DIR, default_data_directory, seed_bundled_data
+from common import ROOT, WORKER_DIR, default_data_directory, seed_bundled_data
 LANGUAGES = json.loads((WORKER_DIR / "languages.json").read_text())
 from transcript_scroll import Span, anchor_at, position_for
 
 
 class Backend(Window):
-    def __init__(self, data, transcript_event=None):
+    def __init__(self, data, transcript_event=None, auto_prepare=True):
         super().__init__(data, smoke_test=True)
         self.transcript_event = transcript_event or (lambda event: None)
         self.archiving = False
@@ -35,7 +35,8 @@ class Backend(Window):
         self.activity_started = time.monotonic()
         self.last_source_at = 0
         self.backlog = 0
-        self.notice = "Ready to listen"
+        self.notice = "" if self.feedback.offline_only else "Ready to listen"
+        self._setup_notice = None
         self.failure_message = ""
         self.width = 720
         self.height = 280
@@ -45,12 +46,20 @@ class Backend(Window):
         self.speakers = {}
         self.extra_path = self.data / 'gpui-preferences.json'
         try:
-            self.extra = json.loads(self.extra_path.read_text())
+            saved_extra = json.loads(self.extra_path.read_text())
+            if not isinstance(saved_extra, dict):
+                saved_extra = {}
         except (OSError, ValueError):
-            self.extra = {}
+            saved_extra = {}
+        self._explicit_backend = 'backend' in saved_extra
         self.extra = {"typeface": "System", "fontSize": 54, "displayMode": "Both",
                       "foreground": {"r": .96, "g": .96, "b": .94, "a": 1},
-                      "background": {"r": .065, "g": .075, "b": .085, "a": 1}, **self.extra}
+                      "background": {"r": .065, "g": .075, "b": .085, "a": 1}, **saved_extra}
+        if self.feedback.offline_only:
+            for index in range(self.speech.count() - 1, -1, -1):
+                identity = self.speech.itemData(index)
+                if identity != 'nemotron' and not self.has_local_speech_model(identity):
+                    self.speech.removeItem(index)
         for key in ('backend', 'speech', 'input', 'source', 'target'):
             if key in self.extra:
                 widget = getattr(self, key)
@@ -60,6 +69,90 @@ class Backend(Window):
         self.refresh_translation_panes()
         self.signals.failed.connect(self.record_failure)
         self.signals.status.connect(self.set_notice)
+        smoke = bool(os.environ.get('CAPTIONFLOW_SMOKE_EVIDENCE') or os.environ.get('CAPTIONFLOW_SMOKE_TEST'))
+        if auto_prepare and not smoke:
+            QTimer.singleShot(0, self.prepare_local_models)
+
+    def _search_roots(self):
+        roots = [self.data]
+        bundled = ROOT / 'portable/data'
+        if bundled.resolve() != self.data.resolve():
+            roots.append(bundled)
+        return roots
+
+    def _has_local_file(self, *parts):
+        return any((root.joinpath(*parts)).is_file() for root in self._search_roots())
+
+    def has_local_diarization(self):
+        from diarization import MODEL_FILE
+        return self._has_local_file('models', MODEL_FILE)
+
+    def has_local_speech_model(self, speech):
+        from runtime_assets import MODELS
+        if speech == 'nemotron':
+            return self._has_local_file('models', MODELS['nemotron']['file'])
+        from small_models import SPEECH_MODELS
+        spec = SPEECH_MODELS.get(speech)
+        if not spec:
+            return False
+        folder = speech + '-' + spec['revision']
+        return all(self._has_local_file('models', folder, name) for name in spec['files'])
+
+    def has_local_assets(self, backend=None, speech=None):
+        from runtime_assets import LLAMA_ASSETS, LLAMA_TAG, MODELS, NEMO_HASHES, NEMO_VERSION, platform_key
+        backend = (backend or self.backend.currentText()).lower()
+        speech = speech or self.speech.currentData()
+        key = f'{platform_key()}-{backend}'
+        if key not in NEMO_HASHES:
+            return False
+        extension = 'zip' if key.startswith('windows') else 'tar.gz'
+        nemo_name = f'nemo-speech-{NEMO_VERSION}-{key}.{extension}'
+        if not self._has_local_file('downloads', nemo_name):
+            return False
+        if not self.has_local_speech_model(speech):
+            return False
+        if not self._has_local_file('models', MODELS['hy-mt2']['file']):
+            return False
+        llama_key = platform_key() if platform_key() == 'macos-aarch64' else key
+        if llama_key not in LLAMA_ASSETS:
+            return False
+        llama_name = f'llama-{LLAMA_TAG}-bin-{LLAMA_ASSETS[llama_key][0]}'
+        return self._has_local_file('downloads', llama_name)
+
+    def config_is_current(self, backend=None, speech=None):
+        path = self.config_path(backend, speech)
+        if not path.is_file():
+            return False
+        try:
+            config = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(config, dict):
+            return False
+        if 'cache_dir' in config:
+            try:
+                if Path(config['cache_dir']).resolve() != (self.data / 'models').resolve():
+                    return False
+            except OSError:
+                return False
+        for key in ('native_sdk', 'speech_model', 'translation_model', 'llama_server'):
+            value = config.get(key)
+            if value and not Path(value).exists():
+                return False
+        return True
+
+    def prepare_local_models(self):
+        if self.quitting or self.config_is_current():
+            return
+        if self.archiving or (self.task is not None and self.task.is_alive()):
+            return
+        backend = self.backend.currentText().lower()
+        speech = self.speech.currentData()
+        allow_fallback = not self._explicit_backend and backend != 'cpu'
+        if self.has_local_assets(backend, speech):
+            self.install_models(allow_network=False, allow_fallback=allow_fallback, auto=True)
+        elif allow_fallback and self.has_local_assets('cpu', speech):
+            self.install_models(allow_network=False, allow_fallback=True, auto=True)
 
     def status(self, message):
         super().status(message)
@@ -106,10 +199,15 @@ class Backend(Window):
                 self.archiving = True
                 self.transcript_event({'type': 'begin', 'source': self.input.currentText(),
                                        'date': datetime.now().strftime('%Y-%m-%d %H:%M')})
+            else:
+                self.activity = 'idle'
         elif kind == 'install' and not running:
-            self.activity = 'setup'; self.activity_started = time.monotonic()
             self.install_models()
-        elif kind == 'privacy': self.change_consent()
+        elif kind == 'privacy':
+            if self.feedback.offline_only:
+                self.notice = 'Offline package: local-only mode is always on.'
+            else:
+                self.change_consent()
         elif kind == 'dismissNotice': self.notice = ''
         elif kind == 'dismissError': self.failure_message = ''
         elif kind == 'preview' and not running:
@@ -132,6 +230,9 @@ class Backend(Window):
             anchor = anchor_at(max(0, value.get('offset', 0)), spans)
             for key in ['original'] + ['translation:' + lang for lang in self.extra['targets']] if self.linked else (lane,): self.positions[key] = anchor
         elif kind == 'enableDiarization' and not running:
+            if self.feedback.offline_only and not self.has_local_diarization():
+                self.notice = 'Choose a local speaker detection model file (.gguf) for offline use.'
+                return
             self.extra['diarizationModel'] = 'nvidia/Nemotron-3-Diarization'
             self.extra_path.write_text(json.dumps(self.extra), encoding='utf-8')
         elif kind == 'clearDiarization' and not running:
@@ -162,6 +263,7 @@ class Backend(Window):
                 widget = controls[key]
                 index = widget.findData(item) if key in ('speech', 'input', 'captionClearAfter') else widget.findText(str(item))
                 if index >= 0: widget.setCurrentIndex(index)
+                if key == 'backend': self._explicit_backend = True
             elif key == 'targets' and not running:
                 if isinstance(item, list) and all(isinstance(x, str) and 0 < len(x.strip()) <= 80 for x in item):
                     self.extra['targets'] = list(dict.fromkeys(x.strip() for x in item))
@@ -174,6 +276,8 @@ class Backend(Window):
             self.extra.update(backend=self.backend.currentText(), speech=self.speech.currentData(),
                               input=self.input.currentData(), source=self.source.currentText(), target=self.target.currentText())
             self.extra_path.write_text(json.dumps(self.extra), encoding='utf-8')
+            if not running and key in ('backend', 'speech') and not self.config_is_current() and self.has_local_assets():
+                self.install_models(allow_network=False, allow_fallback=False, auto=True)
 
     def refresh_translation_panes(self):
         for language in self.extra['targets']:
@@ -183,28 +287,49 @@ class Backend(Window):
             if language not in self.extra['targets']:
                 self.translation_panes.pop(language).deleteLater()
 
-    def install_models(self):
+    def install_models(self, allow_network=None, allow_fallback=False, auto=False):
         from runtime_assets import install
         from common import doctor
         from diarization import resolve_model
         backend = self.backend.currentText().lower(); speech = self.speech.currentData()
-        destination = self.config_path()
+        allow_network = self.feedback.allowed if allow_network is None else (allow_network and self.feedback.allowed)
+        self.failure_message = ''
+        self.activity = 'setup'; self.activity_started = time.monotonic()
+        self._setup_notice = '' if auto else 'Models and runtime are ready'
+        self.notice = 'Verifying local models…' if not allow_network else 'Preparing models…'
         def progress(message):
             if self.cancelled.is_set(): raise InterruptedError('Setup stopped')
             self.signals.status.emit(message)
+        def configure_for(candidate):
+            config = install(self.data, candidate, progress=progress, allow_network=allow_network, speech=speech)
+            if speech == 'nemotron' and self.extra.get('diarizationModel'):
+                resolve_model(self.extra['diarizationModel'], self.data/'models', allow_network, progress)
+            doctor(config)
+            self.config_path(candidate, speech).write_text(json.dumps(config, indent=2), encoding='utf-8')
+            return config
         def setup():
             # The GPUI entry point bypasses the old windowed launcher, so seed
             # its bundled SDK archives here before any offline setup attempt.
             seed_bundled_data(self.data)
-            config = install(self.data, backend, progress=progress, allow_network=self.feedback.allowed, speech=speech)
-            if speech == 'nemotron' and self.extra.get('diarizationModel'):
-                resolve_model(self.extra['diarizationModel'], self.data/'models', self.feedback.allowed, progress)
-            doctor(config)
-            destination.write_text(json.dumps(config, indent=2), encoding='utf-8')
-            self.signals.status.emit('Models and runtime are ready')
+            try:
+                configure_for(backend)
+            except Exception:
+                if not allow_fallback or backend == 'cpu' or self.cancelled.is_set() or not self.has_local_assets('cpu', speech):
+                    raise
+                self.signals.status.emit('Vulkan unavailable; verifying CPU mode…')
+                configure_for('cpu')
+                self.signals.event.emit({'type': 'backend_fallback', 'backend': 'CPU',
+                                         'notice': 'Vulkan unavailable; ready in CPU mode.'})
+                return
+            if not auto:
+                self.signals.status.emit('Models and runtime are ready')
         self.launch(setup)
 
     def configuration(self):
+        if not self.config_is_current():
+            if self.feedback.offline_only:
+                raise RuntimeError("Local models have not been verified yet. Click Verify local models in Settings → Models.")
+            raise RuntimeError("Download / verify models for the selected compute backend first.")
         config = super().configuration()
         config['targets'] = [] if self.extra['displayMode'] == 'Original' else self.extra['targets']
         if self.speech.currentData() == 'nemotron': config['diarization_model'] = self.extra.get('diarizationModel', '')
@@ -228,15 +353,32 @@ class Backend(Window):
         if self.session: self.session.cancel()
         self.notice = 'Stopping…'
 
+    def failure(self, message):
+        self._setup_notice = None
+        super().failure(message)
+
     def done(self, message):
         if self.archiving:
             self.transcript_event({'type': 'end'})
             self.archiving = False
+        setup_notice = self._setup_notice
+        self._setup_notice = None
+        self.activity = 'idle'
         super().done(message)
+        if setup_notice is not None and message == 'Finished':
+            self.notice = setup_notice
 
     def receive(self, event):
         if self.archiving and event['type'] in ('source', 'translation'):
             self.transcript_event(event)
+        if event['type'] == 'backend_fallback':
+            index = self.backend.findText(event['backend'])
+            if index >= 0:
+                self.backend.setCurrentIndex(index)
+                self.extra['backend'] = self.backend.currentText()
+                self.extra_path.write_text(json.dumps(self.extra), encoding='utf-8')
+            self._setup_notice = event.get('notice', '')
+            return
         if event['type'] == 'speaker':
             self.speakers[str(event['caption_id'])] = str(event['speaker_id'])
             if len(self.speakers) > 256:
@@ -338,12 +480,29 @@ class Backend(Window):
                     section('On screen', [field('displayMode','Show',self.extra['displayMode'],[(x,x) for x in ('Original','Translation','Both')]),
                      field('targetsSummary', 'Selected targets', ', '.join(self.extra['targets']) or 'Translation off', kind='status')]),
                     section('Translate into', [field(lang,lang,lang in self.extra['targets'],kind='target',disabled=running) for lang in sorted(set(LANGUAGES+self.extra['targets']))] + [field('language','Add another language…','',kind='edit',disabled=running)])]
-        models = [section('Models', [field('speech','Speech',self.speech.currentData(),choices(self.speech),disabled=running),
-                   field('backend','Compute / translation',self.backend.currentText(),choices(self.backend),disabled=running),
-                   field('install','Download / verify models','',kind='action',disabled=running),
-                   field('enableDiarization','Enable speaker detection (~107 MB)','',kind='action',disabled=running or self.speech.currentData()!='nemotron' or bool(self.extra.get('diarizationModel'))),
-                   field('diarizationModel','Speaker detection model…',Path(self.extra.get('diarizationModel','')).name or 'None',kind='edit',disabled=running or self.speech.currentData()!='nemotron'),
-                   field('clearDiarization','Disable speaker detection','',kind='action',disabled=running or not self.extra.get('diarizationModel'))])]
+        installed = self.config_is_current()
+        installing = running and self.activity == 'setup'
+        model_status = 'Verifying…' if installing else ('Ready' if installed else ('Verification required' if self.feedback.offline_only else 'Setup required'))
+        model_fields = [
+            field('installed', 'Models', model_status, kind='status'),
+            field('speech', 'Speech', self.speech.currentData(), choices(self.speech), disabled=running),
+            field('backend', 'Compute / translation', self.backend.currentText(), choices(self.backend), disabled=running),
+        ]
+        if not self.feedback.offline_only:
+            model_fields.append(field('install', 'Download / verify models', '', kind='action', disabled=running))
+        elif not installed:
+            model_fields.append(field('install', 'Verify local models', '', kind='action', disabled=running))
+        if not self.feedback.offline_only or self.has_local_diarization():
+            diar_label = 'Enable speaker detection' if self.feedback.offline_only else 'Enable speaker detection (~107 MB)'
+            model_fields.append(field('enableDiarization', diar_label, '', kind='action',
+                                      disabled=running or self.speech.currentData() != 'nemotron' or bool(self.extra.get('diarizationModel'))))
+        model_fields.extend([
+            field('diarizationModel', 'Speaker detection model…', Path(self.extra.get('diarizationModel', '')).name or 'None',
+                  kind='edit', disabled=running or self.speech.currentData() != 'nemotron'),
+            field('clearDiarization', 'Disable speaker detection', '', kind='action',
+                  disabled=running or not self.extra.get('diarizationModel')),
+        ])
+        models = [section('Models', model_fields)]
         lanes, line_height = [], self.extra['fontSize'] * 1.3
         for pane, key in [(self.original, 'original')] + [(pane, 'translation:' + lang) for lang, pane in self.translation_panes.items()]:
             if key == 'original' and self.extra['displayMode'] == 'Translation': continue
@@ -357,8 +516,8 @@ class Backend(Window):
                 'original': ''.join(w.text for w in self.original.document.tokens('Transcript')),
                 'translations': {lang: ''.join(w.text for w in pane.document.tokens('Transcript')) for lang,pane in self.translation_panes.items()},
                 'active': running, 'listening': running and self.activity == 'listening', 'stopping': running and self.cancelled.is_set(),
-                'busy': running and self.activity == 'loading', 'installing': running and self.activity == 'setup',
-                'installed': self.config_path().exists(), 'online': self.feedback.allowed,
+                'busy': running and self.activity == 'loading', 'installing': installing,
+                'installed': installed, 'online': self.feedback.allowed, 'offlineOnly': self.feedback.offline_only,
                 'phase': phase, 'inputStatus': phase, 'audioState': 'Waiting for speech…',
                 'notice': self.notice, 'error': self.failure_message, 'shutdownComplete': self.quitting and not running}
 
@@ -368,7 +527,7 @@ def main():
     wire.reconfigure(encoding="utf-8", line_buffering=True)
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout = sys.stderr
-    data = default_data_directory() if sys.platform.startswith('linux') else Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'CaptionFlow'
+    data = default_data_directory()
     app = QApplication(sys.argv[:1]); app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / 'resources/CaptionFlow.ico')))
     def send(value):

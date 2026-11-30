@@ -74,6 +74,19 @@ class PrivacyTests(unittest.TestCase):
                 with self.assertRaises(PermissionError): client.enroll()
             network.assert_not_called()
 
+    def test_offline_only_marker_locks_local_only_mode(self):
+        with tempfile.TemporaryDirectory() as d, patch('urllib.request.urlopen') as network:
+            (Path(d)/'offline-only.json').write_text(json.dumps({'offline_only': True}), encoding='utf-8')
+            (Path(d)/'network-consent.json').write_text(json.dumps({'consent': True}), encoding='utf-8')
+            client=feedback.Feedback(d)
+            self.assertTrue(client.offline_only)
+            self.assertFalse(client.allowed)
+            self.assertIs(client.state['consent'], False)
+            client.consent(True)
+            self.assertFalse(client.allowed)
+            with self.assertRaises(PermissionError): client.request('/health')
+            network.assert_not_called()
+
     def test_download_offline_can_use_verified_cache(self):
         import hashlib
         with tempfile.TemporaryDirectory() as d, patch('urllib.request.urlopen') as network:

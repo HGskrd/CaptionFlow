@@ -57,6 +57,7 @@ pub struct Status {
 pub struct Updates {
     state: Arc<Mutex<Status>>,
     online: Arc<AtomicBool>,
+    offline_only: bool,
     root: PathBuf,
 }
 fn now() -> u64 {
@@ -379,19 +380,23 @@ fn app_root() -> Result<PathBuf> {
 }
 impl Updates {
     pub fn new() -> Self {
+        let root = app_root().expect("application path");
+        let offline_only = crate::paths::is_offline_only(Some(&root));
         Self {
             state: Arc::new(Mutex::new(Status::default())),
             online: Arc::new(AtomicBool::new(false)),
-            root: app_root().expect("application path"),
+            offline_only,
+            root,
         }
     }
     pub fn status(&self) -> Status {
         self.state.lock().unwrap().clone()
     }
     pub fn online(&self) -> bool {
-        self.online.load(Ordering::SeqCst)
+        !self.offline_only && self.online.load(Ordering::SeqCst)
     }
     pub fn set_online(&self, value: bool) {
+        let value = !self.offline_only && value;
         let previous = self.online.swap(value, Ordering::SeqCst);
         if value && !previous {
             self.check();
@@ -403,6 +408,9 @@ impl Updates {
         self.state.lock().unwrap().message.clear();
     }
     pub fn check(&self) {
+        if self.offline_only {
+            return;
+        }
         if cfg!(target_os = "linux") {
             let mut state = self.state.lock().unwrap();
             state.phase = "current".into();
@@ -982,6 +990,7 @@ mod tests {
                 stage: None,
             })),
             online: Arc::new(AtomicBool::new(true)),
+            offline_only: false,
             root: PathBuf::from("/tmp"),
         };
         updates.dismiss();
@@ -989,6 +998,19 @@ mod tests {
         assert!(status.message.is_empty());
         assert_eq!(status.phase, "error");
         updates.set_online(false);
+        assert!(updates.status() == Status::default());
+    }
+    #[test]
+    fn offline_only_updater_stays_offline() {
+        let updates = Updates {
+            state: Arc::new(Mutex::new(Status::default())),
+            online: Arc::new(AtomicBool::new(false)),
+            offline_only: true,
+            root: PathBuf::from("/tmp"),
+        };
+        updates.set_online(true);
+        updates.check();
+        assert!(!updates.online());
         assert!(updates.status() == Status::default());
     }
 }

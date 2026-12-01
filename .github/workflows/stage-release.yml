@@ -34,7 +34,7 @@ jobs:
           for platform in windows linux arch; do
             case "$platform" in
               windows) run="$WINDOWS_RUN"; paths=(gpui portable Sources native scripts/build-windows.py scripts/build-windows-installers.py scripts/build-audio.py packaging/assets packaging/windows.nsi packaging/windows-online.nsi packaging/windows docs/fixtures) ;;
-              linux) run="$LINUX_RUN"; paths=(gpui portable Sources native scripts/build-linux.py scripts/build-audio.py scripts/setup-linux.py docs/fixtures) ;;
+              linux) run="$LINUX_RUN"; paths=(.github/workflows/linux.yml gpui portable Sources native pyproject.toml uv.lock scripts/build-linux.py scripts/linux_appimage.py scripts/check-linux-appimage.sh scripts/build-audio.py scripts/setup-linux.py packaging/appimage packaging/assets/CaptionFlow.png docs/fixtures docs/linux.md) ;;
               arch) run="$ARCH_RUN"; paths=(packaging/arch) ;;
             esac
             [[ "$run" =~ ^[0-9]+$ ]]
@@ -61,6 +61,12 @@ jobs:
           path: dist/stage-release
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: CaptionFlow-Linux-AppImage-verified
+          run-id: ${{ inputs.linux_run }}
+          github-token: ${{ github.token }}
+          path: dist/stage-release
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: CaptionFlow-Arch-pacman-verified
           run-id: ${{ inputs.arch_run }}
           github-token: ${{ github.token }}
@@ -76,6 +82,7 @@ jobs:
             dist/stage-release/CaptionFlow-Setup-All-in-One.exe \
             dist/stage-release/CaptionFlow-Windows-x64.zip \
             dist/stage-release/CaptionFlow-Linux-x86_64.tar.gz \
+            dist/stage-release/CaptionFlow-Linux-x86_64.AppImage \
             dist/stage-release/captionflow-bin-*.pkg.tar.zst \
             dist/stage-release/PKGBUILD dist/stage-release/SHA256SUMS.txt
           gh release view "v$RELEASE_VERSION" --json assets > dist/stage-release/uploaded-assets.json

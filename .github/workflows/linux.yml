@@ -12,9 +12,15 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'scripts/build-linux.py'
+      - 'scripts/linux_appimage.py'
+      - 'scripts/check-linux-appimage.sh'
       - 'scripts/build-audio.py'
       - 'scripts/run-linux.py'
       - 'scripts/setup-linux.py'
+      - 'packaging/appimage/**'
+      - 'packaging/assets/CaptionFlow.png'
+      - 'docs/fixtures/**'
+      - 'docs/linux.md'
 permissions:
   contents: read
 jobs:
@@ -104,3 +110,56 @@ jobs:
             dist/CaptionFlow-Linux-x86_64.tar.gz
             dist/CaptionFlow-Linux-x86_64.sha256
             dist/linux-smoke.json
+  appimage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            gpui/target
+          key: ubuntu-24.04-appimage-${{ hashFiles('gpui/Cargo.lock') }}
+      - name: Install build and runtime library inputs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake file pkg-config python3-venv fonts-dejavu-core \
+            libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libasound2-dev libssl-dev libgl1 libegl1 libwayland-egl1 libwayland-cursor0 \
+            libx11-xcb1 libxrandr2 libxi6 libxcb-cursor0 libxcb-keysyms1 \
+            libxcb-icccm4 libxcb-image0 libxcb-render-util0 libxcb-xinerama0 \
+            libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libxcb-sync1 libxcb-util1 \
+            libpulse0 libvulkan1 libgomp1 libglib2.0-0t64 libdbus-1-3
+          python3 -m venv "$RUNNER_TEMP/appimage-build"
+          "$RUNNER_TEMP/appimage-build/bin/pip" install uv==0.8.15
+          echo "$RUNNER_TEMP/appimage-build/bin" >> "$GITHUB_PATH"
+      - name: Build GPUI and package the standalone AppImage
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal
+          cargo +1.98.0 build --manifest-path gpui/Cargo.toml --release --locked
+          python scripts/build-linux.py --appimage
+      - name: Verify the AppImage offline on a clean desktop runtime
+        run: |
+          docker build --tag captionflow-appimage-smoke - <<'DOCKER'
+          FROM ubuntu:24.04
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+            dbus-x11 xauth xvfb xkb-data libgl1 libegl1 mesa-vulkan-drivers \
+            && rm -rf /var/lib/apt/lists/* && useradd --create-home captionflow
+          USER captionflow
+          DOCKER
+          docker run --rm --network none \
+            -v "$PWD/dist/CaptionFlow-Linux-x86_64.AppImage:/app/CaptionFlow-Linux-x86_64.AppImage:ro" \
+            -v "$PWD/scripts/check-linux-appimage.sh:/check.sh:ro" \
+            captionflow-appimage-smoke bash /check.sh /app/CaptionFlow-Linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: CaptionFlow-Linux-AppImage-verified
+          path: dist/CaptionFlow-Linux-x86_64.AppImage
+          compression-level: 0
+          if-no-files-found: error

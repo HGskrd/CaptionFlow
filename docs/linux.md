@@ -1,10 +1,30 @@
-# CaptionFlow Linux x86_64 preview — Arch and EndeavourOS
+# CaptionFlow Linux x86_64 preview
 
 The Linux release uses the same GPUI interface and v0.4.9 speech/translation
 engine as Windows and macOS. Nemotron recognition and Hy-MT2 translation support
 CPU and Vulkan without CUDA. The optional Phonon backend is not included in this
 Linux preview. Microphone, default-output monitor and mixed capture use PulseAudio
 or PipeWire-Pulse, with the shared audio mixer and echo cancellation.
+
+## Run the AppImage
+
+Download **CaptionFlow-Linux-x86_64.AppImage** from
+[GitHub Releases](https://github.com/HGskrd/CaptionFlow/releases/latest) and run:
+
+```sh
+chmod +x CaptionFlow-Linux-x86_64.AppImage
+./CaptionFlow-Linux-x86_64.AppImage
+```
+
+The AppImage bundles Python, Qt, fallback fonts, audio libraries and the CPU and
+Vulkan inference runtimes. It needs a glibc 2.39 or newer x86_64 desktop with X11 or
+Wayland, a Vulkan driver (software Vulkan works for the interface), and a
+PulseAudio or PipeWire-Pulse session for live capture. If FUSE is unavailable,
+run `./CaptionFlow-Linux-x86_64.AppImage --appimage-extract-and-run`.
+
+Model weights are installed during model setup. Supply the pinned GGUF files
+locally if you need to set up models without a network connection. Replace the
+AppImage to update. Preferences and models stay in the user data directory.
 
 ## Install using pacman
 
@@ -102,6 +122,12 @@ From a Linux source checkout, build GPUI with Rust 1.98.0 and run
 `python scripts/build-linux.py --python-version 3.14` using a private packaging
 Python environment. The target Python minor version must match the bundled wheels
 for offline setup. See the workflow for the complete build dependencies.
+
+The same Linux workflow builds `CaptionFlow-Linux-x86_64.AppImage` on Ubuntu
+24.04 with `python3 scripts/build-linux.py --appimage` after building GPUI.
+It launches the AppImage in a clean, offline Ubuntu desktop test container
+and checks caption preview, shutdown, audio library loading, and both
+inference runtime variants before uploading the asset.
 
 The **Arch pacman package** workflow separately builds this PKGBUILD as a normal
 user, installs the resulting package with pacman, checks its files and desktop

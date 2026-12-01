@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CaptionFlow
+Comment=Private live subtitles and translation
+Exec=CaptionFlowGPUI
+Icon=captionflow
+Terminal=false
+Categories=Utility;Accessibility;
+StartupWMClass=CaptionFlow

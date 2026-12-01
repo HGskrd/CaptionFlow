@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+data_dir=${CAPTIONFLOW_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/captionflow}
+export TMPDIR="${XDG_RUNTIME_DIR:-$data_dir}/captionflow-tmp"
+mkdir -p -m 700 "$TMPDIR"
+
+export LD_LIBRARY_PATH="$app_dir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$app_dir/usr/etc/fonts.conf}"
+export CAPTIONFLOW_PYTHON="$app_dir/python/bin/python3"
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+unset PYTHONHOME PYTHONPATH CAPTIONFLOW_SOURCE_ROOT
+exec "$app_dir/CaptionFlowGPUI" "$@"

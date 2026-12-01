@@ -1,7 +1,7 @@
-"""Assemble an Arch/EndeavourOS x86_64 archive, using a native Linux GPUI build.
+"""Assemble Linux x86_64 release packages from a native GPUI build.
 
-Includes pinned CUDA-free CPU/Vulkan runtimes and CPython wheels. This builder
-does not establish Linux hardware compatibility; run the target acceptance checks.
+Build the Arch/EndeavourOS archive on Arch or the AppImage on Ubuntu 24.04.
+Both packages include pinned CUDA-free CPU and Vulkan inference runtimes.
 """
 import argparse
 import json
@@ -17,25 +17,70 @@ sys.path.insert(0, str(ROOT / "Sources/CaptionFlow/Resources/worker"))
 from runtime_assets import NEMO_HASHES, NEMO_VERSION, LLAMA_ASSETS, LLAMA_TAG, MODELS, download, sha256
 
 
-def build(output, offline_models=False, python_version="3.14", gpui_binary=None):
+def stage_app(staging, offline_models, gpui_binary):
     downloads = ROOT / "dist/linux-downloads"
     downloads.mkdir(parents=True, exist_ok=True)
+    for source in ("portable", "Sources/CaptionFlow/Resources/worker", "docs/fixtures"):
+        shutil.copytree(ROOT / source, staging / source,
+                        ignore=shutil.ignore_patterns("__pycache__", "data", "*.pyc", "caption_audio.*", "results"))
+    binary = Path(gpui_binary or ROOT / "gpui/target/release/CaptionFlowGPUI")
+    if not binary.is_file() or not is_elf(binary):
+        raise ValueError("Build the GPUI executable on Linux first, or supply --gpui-binary")
+    shutil.copy2(binary, staging / "CaptionFlowGPUI")
+    (staging / "CaptionFlowGPUI").chmod(0o755)
+    audio_library = staging / "portable/caption_audio.so"
+    subprocess.run([sys.executable, str(ROOT / "scripts/build-audio.py"),
+                    "--output", str(audio_library)], check=True)
+    if not is_elf(audio_library):
+        raise ValueError("Audio library must be built on Linux")
+    cache = staging / "portable/data/downloads"
+    cache.mkdir(parents=True)
+    for backend in ("cpu", "vulkan"):
+        key = "linux-x86_64-" + backend
+        name = f"nemo-speech-{NEMO_VERSION}-{key}.tar.gz"
+        download(f"https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v{NEMO_VERSION}/{name}",
+                 downloads / name, NEMO_HASHES[key])
+        shutil.copy2(downloads / name, cache / name)
+        suffix, digest = LLAMA_ASSETS[key]
+        name = f"llama-{LLAMA_TAG}-bin-{suffix}"
+        download(f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/{name}",
+                 downloads / name, digest)
+        shutil.copy2(downloads / name, cache / name)
+    if offline_models:
+        for model in MODELS.values():
+            source = ROOT / "dist/portable-data/models" / model["file"]
+            if not source.exists() or sha256(source) != model["sha256"]:
+                raise ValueError("Missing or invalid offline model: " + str(source))
+            target = staging / "portable/data/models" / source.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        (staging / "portable/data/offline-only.json").write_text(
+            json.dumps({"offline_only": True}, indent=2) + "\n", encoding="utf-8"
+        )
+        (staging / "portable/data/network-consent.json").write_text(
+            json.dumps({"consent": False, "consent_version": 1}, indent=2) + "\n", encoding="utf-8"
+        )
+
+
+def is_elf(path):
+    with path.open("rb") as stream:
+        return stream.read(4) == b"\x7fELF"
+
+
+def build(output, offline_models=False, python_version="3.14", gpui_binary=None, appimage=False):
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="linux-staging-", dir=ROOT / "dist") as temporary:
-        staging = Path(temporary) / "CaptionFlow"
-        for source in ("portable", "Sources/CaptionFlow/Resources/worker", "docs/fixtures"):
-            shutil.copytree(ROOT / source, staging / source,
-                            ignore=shutil.ignore_patterns("__pycache__", "data", "*.pyc", "caption_audio.*", "results"))
-        binary = Path(gpui_binary or ROOT / "gpui/target/release/CaptionFlowGPUI")
-        if not binary.is_file() or binary.read_bytes()[:4] != b"\x7fELF":
-            raise ValueError("Build the GPUI executable on Linux first, or supply --gpui-binary")
-        shutil.copy2(binary, staging / "CaptionFlowGPUI")
-        (staging / "CaptionFlowGPUI").chmod(0o755)
-        subprocess.run([sys.executable, str(ROOT / "scripts/build-audio.py"),
-                        "--output", str(staging / "portable/caption_audio.so")], check=True)
-        if (staging / "portable/caption_audio.so").read_bytes()[:4] != b"\x7fELF":
-            raise ValueError("Audio library must be built on Linux")
+    dist = ROOT / "dist"
+    dist.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="linux-staging-", dir=dist) as temporary:
+        staging = Path(temporary) / ("CaptionFlow.AppDir" if appimage else "CaptionFlow")
+        stage_app(staging, offline_models, gpui_binary)
+        if appimage:
+            from linux_appimage import package_appimage
+            package_appimage(staging, output, ROOT)
+            print(json.dumps({"artifact": str(output), "sha256": sha256(output), "size": output.stat().st_size}))
+            return
+
         (staging / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts/setup-linux.py", staging / "scripts/setup-linux.py")
         shutil.copy2(ROOT / "docs/linux.md", staging / "README.md")
@@ -56,33 +101,6 @@ def build(output, offline_models=False, python_version="3.14", gpui_binary=None)
                         "--platform", "manylinux_2_34_x86_64", "--platform", "manylinux_2_28_x86_64",
                         "--platform", "manylinux_2_27_x86_64", "--platform", "manylinux2014_x86_64",
                         "--python-version", python_version, "--implementation", "cp"], check=True)
-        cache = staging / "portable/data/downloads"
-        cache.mkdir(parents=True)
-        for backend in ("cpu", "vulkan"):
-            key = "linux-x86_64-" + backend
-            name = f"nemo-speech-{NEMO_VERSION}-{key}.tar.gz"
-            download(f"https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v{NEMO_VERSION}/{name}",
-                     downloads / name, NEMO_HASHES[key])
-            shutil.copy2(downloads / name, cache / name)
-            suffix, digest = LLAMA_ASSETS[key]
-            name = f"llama-{LLAMA_TAG}-bin-{suffix}"
-            download(f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/{name}",
-                     downloads / name, digest)
-            shutil.copy2(downloads / name, cache / name)
-        if offline_models:
-            for model in MODELS.values():
-                source = ROOT / "dist/portable-data/models" / model["file"]
-                if not source.exists() or sha256(source) != model["sha256"]:
-                    raise ValueError("Missing or invalid offline model: " + str(source))
-                target = staging / "portable/data/models" / source.name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
-            (staging / "portable/data/offline-only.json").write_text(
-                json.dumps({"offline_only": True}, indent=2) + "\n", encoding="utf-8"
-            )
-            (staging / "portable/data/network-consent.json").write_text(
-                json.dumps({"consent": False, "consent_version": 1}, indent=2) + "\n", encoding="utf-8"
-            )
         manifest = {str(p.relative_to(staging)): sha256(p) for p in sorted(staging.rglob("*")) if p.is_file()}
         (staging / "dependency-sha256.json").write_text(json.dumps(manifest, indent=2) + "\n")
         with tarfile.open(output, "w:gz") as archive:
@@ -93,9 +111,12 @@ def build(output, offline_models=False, python_version="3.14", gpui_binary=None)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", default=str(ROOT / "dist/CaptionFlow-Linux-x86_64.tar.gz"))
+    parser.add_argument("--appimage", action="store_true", help="Bundle a standalone x86_64 AppImage on Ubuntu 24.04")
+    parser.add_argument("--output")
     parser.add_argument("--offline-models", action="store_true")
     parser.add_argument("--gpui-binary", help="GPUI ELF executable built from this candidate on Linux")
     parser.add_argument("--python-version", default="3.14", help="CPython minor version on the target Arch installation")
     args = parser.parse_args()
-    build(args.output, args.offline_models, args.python_version, args.gpui_binary)
+    extension = "AppImage" if args.appimage else "tar.gz"
+    output = args.output or ROOT / f"dist/CaptionFlow-Linux-x86_64.{extension}"
+    build(output, args.offline_models, args.python_version, args.gpui_binary, args.appimage)

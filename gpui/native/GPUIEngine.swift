@@ -11,7 +11,6 @@ import UniformTypeIdentifiers
 @MainActor
 final class GPUIEngine: NSObject {
     let state: AppState
-    private let canvas = CaptionCanvas()
     private lazy var dictation = Dictation(state: state)
     private var colorKey = "foreground"
     private var quitting = false
@@ -92,11 +91,6 @@ final class GPUIEngine: NSObject {
         case "removeRoot":
             guard !state.installing else { return }
             state.preferences.roots.removeAll { $0 == command["path"] as? String }; state.scan()
-        case "viewport":
-            canvas.resize(width: command["width"] as? Double ?? 720, height: command["height"] as? Double ?? 280); dirty = true
-        case "scroll":
-            canvas.scroll(lane: command["lane"] as? String ?? "original", offset: command["offset"] as? Double ?? 0); dirty = true
-        case "backToLive": canvas.backToLive(lane: command["lane"] as? String); dirty = true
         case "set" where command["key"] as? String == "speakerDetection":
             guard !sessionSettingsLocked else { return }
             state.preferences.diarizationModel = (command["value"] as? Bool ?? false) ? "nvidia/Nemotron-3-Diarization" : nil
@@ -279,11 +273,11 @@ final class GPUIEngine: NSObject {
             } + [field("edit", "language", "Add another language…", "", disabled: locked)],
             note: "Each language streams separately. More languages increase delay. Stop listening to change language or model settings.")
         ]
-        var speechOptions = [option(Preferences.whisperSmallSpeechModel, "Whisper Small"), option(Preferences.parakeetSpeechModel, "Parakeet TDT 0.6B v3"), option(Preferences.qwen3ASRSpeechModel, "Qwen3-ASR 1.7B · 4-bit"), option(Preferences.voxtralSpeechModel, "Voxtral Realtime 4B · 4-bit")]
+        var speechOptions = [option(Preferences.nemotronSpeechModel, "Nemotron 3.5 · 0.6B · native"), option(Preferences.whisperSmallSpeechModel, "Whisper Small"), option(Preferences.parakeetSpeechModel, "Parakeet TDT 0.6B v3"), option(Preferences.qwen3ASRSpeechModel, "Qwen3-ASR 1.7B · 4-bit"), option(Preferences.voxtralSpeechModel, "Voxtral Realtime 4B · 4-bit")]
         if !Preferences.supportsMLX { speechOptions = [option(p.effectiveSpeechModel, "Nemotron · streaming · CPU")] }
         speechOptions += state.models.filter { $0.kind == .speech }.map { option($0.path, "Local · " + $0.name) }
         if !speechOptions.contains(where: { $0["value"] as? String == p.speechModel }) { speechOptions.append(option(p.speechModel, URL(fileURLWithPath: p.speechModel).lastPathComponent + " (saved)")) }
-        var translationOptions = [option(Preferences.hyMT2TranslationModel, "Hy-MT2 1.8B · 4-bit"), option(Preferences.qwen35TwoBTranslationModel, "Qwen 3.5 2B · 4-bit"), option(Preferences.qwen35TranslationModel, "Qwen 3.5 0.8B · 4-bit"), option(Preferences.qwen25TranslationModel, "Qwen 2.5 1.5B · 4-bit")]
+        var translationOptions = [option(Preferences.hyMT2GGUFTranslationModel, "Hy-MT2 1.8B · GGUF · native"), option(Preferences.hyMT2TranslationModel, "Hy-MT2 1.8B · 4-bit"), option(Preferences.qwen35TwoBTranslationModel, "Qwen 3.5 2B · 4-bit"), option(Preferences.qwen35TranslationModel, "Qwen 3.5 0.8B · 4-bit"), option(Preferences.qwen25TranslationModel, "Qwen 2.5 1.5B · 4-bit")]
         if !Preferences.supportsMLX { translationOptions = [option(p.effectiveTranslationModel, "Hy-MT2 · GGUF · CPU")] }
         translationOptions += state.models.filter { $0.kind == .translation }.map { option($0.path, "Local · " + $0.name) }
         if !translationOptions.contains(where: { $0["value"] as? String == p.translationModel }) { translationOptions.append(option(p.translationModel, URL(fileURLWithPath: p.translationModel).lastPathComponent + " (saved)")) }
@@ -306,28 +300,22 @@ final class GPUIEngine: NSObject {
             section("Audio sensitivity", [field("number", "silenceThreshold", "Silence threshold", p.silenceThreshold, disabled: locked, minimum: 0.001, maximum: 0.04, step: 0.001)], note: "Lower this for quiet voices; raise it to ignore background noise.")
         ]
         let preferences = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(p))) ?? [:]
-        let canvasState = canvas.snapshot(state: state)
-        let original = (p.effectiveCaptionPresentation == .classic ? state.originalTokens : state.originalDocument.visibleTokens(for: p.effectiveCaptionPresentation)).map(\.text).joined()
-        var translations: [String: String] = [:]
-        for language in p.targets {
-            let tokens = p.effectiveTranslationPresentation == .classic ? state.translationTokens[language] ?? []
-                : state.translationDocuments[language]?.visibleTokens(for: p.effectiveTranslationPresentation) ?? []
-            translations[language] = tokens.map(\.text).joined()
-        }
         let input = state.isFileSession ? "Audio file" : p.source.rawValue
         let audioState = state.isFileSession ? state.phase
             : state.capturedSeconds == 0 ? "Waiting for \(input.lowercased())…"
             : state.audioLevel < 0.0001 ? "Waiting for speech from \(input.lowercased())…" : "Receiving \(input.lowercased())…"
         if Date().timeIntervalSince(lastDiagnostic) >= 1 {
             lastDiagnostic = Date()
+            let originalCount = state.originalDocument.utterances.reduce(0) { total, u in total + u.tokens.reduce(0) { $0 + $1.text.count } }
+            let translationCounts = state.translationDocuments.mapValues { doc in doc.utterances.reduce(0) { total, u in total + u.tokens.reduce(0) { $0 + $1.text.count } } }
             // Operational counts only: never persist audio or caption content.
             let diagnostic: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier,
                 "phase": state.phase, "source": input, "listening": state.listening,
                 "stopping": state.stopping, "capturedSeconds": state.capturedSeconds,
                 "audioRMS": state.audioLevel, "sourceEvents": state.sourceEventCount,
                 "translationEvents": state.translationEventCount,
-                "originalCharacters": original.count,
-                "translationCharacters": translations.mapValues(\.count)]
+                "originalCharacters": originalCount,
+                "translationCharacters": translationCounts]
             let directory = WorkerBridge.support.appendingPathComponent("GPUI/diagnostics")
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             if let data = try? JSONSerialization.data(withJSONObject: diagnostic, options: [.sortedKeys]) {
@@ -335,8 +323,8 @@ final class GPUIEngine: NSObject {
             }
         }
         let phase = state.phase + ((state.busy || state.installing) ? " · \(Int(Date().timeIntervalSince(loadingSince)))s elapsed" : "")
-        return ["preferences": preferences, "sections": [style, languages, models],
-                "original": original, "translations": translations, "canvas": canvasState,
+        var result: [String: Any] = ["preferences": preferences, "sections": [style, languages, models],
+                "reduceMotion": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
                 "phase": phase, "active": state.active, "listening": state.listening, "fileSession": state.isFileSession,
                 "audioState": audioState, "capturedSeconds": state.capturedSeconds,
                 "audioRMS": state.audioLevel, "sourceEvents": state.sourceEventCount,
@@ -345,6 +333,13 @@ final class GPUIEngine: NSObject {
                 "installed": state.installed, "error": state.error ?? "", "capturePermissionIssue": state.capturePermissionIssue,
                 "online": state.community.enabled, "notice": state.community.status, "update": state.community.update?["version"] as? String ?? "",
                 "shutdownComplete": stopped]
+        if p.effectiveCaptionPresentation == .classic {
+            result["classicOriginal"] = state.originalTokens.map(\.text).joined()
+        }
+        if p.effectiveTranslationPresentation == .classic {
+            result["classicTranslations"] = state.translationTokens.mapValues { $0.map(\.text).joined() }
+        }
+        return result
     }
 }
 
@@ -369,23 +364,21 @@ public func captionflowCommand(_ json: UnsafePointer<CChar>) {
           let command = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
     // Native panels run a nested AppKit loop. Dispatch after the GPUI callback
     // returns so that loop never re-enters an already borrowed GPUI context.
-    if ["viewport", "scroll", "backToLive"].contains(command["type"] as? String ?? "") {
-        // Pure presentation changes do not enter AppKit's event loop. Apply them
-        // before GPUI's next frame to keep paused transcript panes aligned.
-        engine?.command(command)
-    } else { DispatchQueue.main.async { engine?.command(command) } }
+    DispatchQueue.main.async { engine?.command(command) }
 }
 
 @_cdecl("captionflow_snapshot") @MainActor
 public func captionflowSnapshot() -> UnsafeMutablePointer<CChar>? {
-    guard let engine else { return nil }
-    if (engine.state.busy || engine.state.installing), Date().timeIntervalSince(engine.lastTimedSnapshot) >= 1 {
-        engine.lastTimedSnapshot = Date(); engine.dirty = true
+    autoreleasepool {
+        guard let engine else { return nil }
+        if (engine.state.busy || engine.state.installing), Date().timeIntervalSince(engine.lastTimedSnapshot) >= 1 {
+            engine.lastTimedSnapshot = Date(); engine.dirty = true
+        }
+        guard engine.dirty, let data = try? JSONSerialization.data(withJSONObject: engine.snapshot()),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        engine.dirty = false
+        return strdup(text)
     }
-    guard engine.dirty, let data = try? JSONSerialization.data(withJSONObject: engine.snapshot()),
-          let text = String(data: data, encoding: .utf8) else { return nil }
-    engine.dirty = false
-    return strdup(text)
 }
 
 @_cdecl("captionflow_free")

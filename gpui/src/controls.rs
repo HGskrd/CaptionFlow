@@ -541,6 +541,63 @@ impl CaptionFlow {
                 )
                 .into_any_element(),
             "edit" => {
+                if key == "language"
+                    && let Some(draft) = self.custom_language.as_ref()
+                {
+                    let display = if draft.is_empty() {
+                        "Type language name…".to_owned()
+                    } else {
+                        format!("{draft}▎")
+                    };
+                    let empty = draft.is_empty();
+                    let submit_text = draft.trim().to_owned();
+                    return row
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .bg(p.control)
+                                .border_1()
+                                .border_color(p.accent)
+                                .text_size(px(12.))
+                                .text_color(if empty { p.muted } else { p.text })
+                                .truncate()
+                                .child(display),
+                        )
+                        .child(
+                            self.small_button(
+                                SharedString::from("lang-add-confirm"),
+                                "Add",
+                                submit_text.is_empty(),
+                                p,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !submit_text.is_empty() {
+                                    this.custom_language = None;
+                                    this.command(
+                                        json!({"type":"edit","key":"language","value":submit_text}),
+                                        cx,
+                                    );
+                                }
+                            })),
+                        )
+                        .child(
+                            self.small_button(
+                                SharedString::from("lang-add-cancel"),
+                                "Cancel",
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.custom_language = None;
+                                cx.notify();
+                            })),
+                        )
+                        .into_any_element();
+                }
                 let shown = value.as_str().filter(|v| !v.is_empty()).map(str::to_owned);
                 row.child(
                     div()
@@ -567,6 +624,36 @@ impl CaptionFlow {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !disabled {
+                        #[cfg(not(target_os = "macos"))]
+                        if key == "language" {
+                            this.custom_language = Some(String::new());
+                            cx.notify();
+                            return;
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        if key == "diarizationModel" {
+                            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Speaker detection model (.gguf)".into()),
+                            });
+                            cx.spawn(async move |this, cx| {
+                                if let Ok(Ok(Some(paths))) = rx.await
+                                    && let Some(path) = paths.into_iter().next()
+                                {
+                                    let chosen = path.to_string_lossy().into_owned();
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.command(
+                                            json!({"type":"edit","key":"diarizationModel","value":chosen}),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
+                            .detach();
+                            return;
+                        }
                         this.command(json!({"type":"edit","key":key}), cx);
                     }
                 }))

@@ -241,5 +241,44 @@ class GPUIBackendTests(unittest.TestCase):
                 self.assertEqual(Path(rebuilt['cache_dir']).resolve(), (Path(directory) / 'models').resolve())
                 backend.deleteLater(); APP.processEvents()
 
+    def test_worker_session_uses_native_worker_and_binary_pcm_frames(self):
+        import common, struct
+        with tempfile.TemporaryDirectory() as directory:
+            mock = Path(directory) / 'CaptionFlowWorker'
+            mock.write_text(
+                f'#!{sys.executable}\n'
+                'import json, struct, sys\n'
+                'cfg = json.loads(sys.stdin.buffer.readline().decode())\n'
+                'assert cfg["type"] == "configure"\n'
+                'sys.stdout.buffer.write(b\'{"type":"ready","engine":"nemotron_native"}\\n\')\n'
+                'sys.stdout.buffer.flush()\n'
+                'tag = sys.stdin.buffer.read(1)\n'
+                'assert tag == b"\\x00"\n'
+                'size = struct.unpack("<I", sys.stdin.buffer.read(4))[0]\n'
+                'payload = sys.stdin.buffer.read(size)\n'
+                'stop = json.loads(sys.stdin.buffer.readline().decode())\n'
+                'assert stop["type"] == "stop"\n'
+                'sys.stdout.buffer.write((json.dumps({"type":"source","bytes":len(payload)})+"\\n").encode())\n'
+                'sys.stdout.buffer.flush()\n',
+                encoding='utf-8',
+            )
+            mock.chmod(0o755)
+            received = []
+            with patch.dict(os.environ, {'CAPTIONFLOW_NATIVE_WORKER': str(mock)}, clear=False):
+                session = common.WorkerSession(
+                    {'speech_backend': 'nemo', 'targets': []},
+                    callback=lambda _, ev: received.append(ev),
+                )
+                try:
+                    self.assertTrue(session.native)
+                    ready = session.ready(timeout=5)
+                    self.assertEqual(ready['engine'], 'nemotron_native')
+                    pcm = struct.pack('<4f', 0.1, -0.1, 0.2, -0.2)
+                    session.send_audio(pcm)
+                    session.stop(timeout=5)
+                finally:
+                    session.close()
+            self.assertEqual([ev['bytes'] for ev in received if ev.get('type') == 'source'], [16])
+
 
 if __name__=='__main__': unittest.main()

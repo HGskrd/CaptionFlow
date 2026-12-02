@@ -1,4 +1,5 @@
 """Portable paths, private worker transport, and bounded diagnostics."""
+import base64
 import collections
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import platform
 import queue
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -142,6 +144,30 @@ def doctor(config):
             "warnings": raw.get("runtime_warnings", [])}
 
 
+def find_native_worker():
+    if os.environ.get("CAPTIONFLOW_FORCE_PYTHON_WORKER") == "1":
+        return None
+    name = "CaptionFlowWorker.exe" if os.name == "nt" else "CaptionFlowWorker"
+    override = os.environ.get("CAPTIONFLOW_NATIVE_WORKER", "").strip()
+    candidates = ([Path(override)] if override else []) + [
+        Path(sys.executable).resolve().parent / name,
+        ROOT / name,
+        ROOT / "gpui/target/release" / name,
+        ROOT / "gpui/target/debug" / name,
+    ]
+    for path in candidates:
+        if path.is_file() and (os.name == "nt" or os.access(path, os.X_OK)):
+            return path
+    return None
+
+
+def _can_use_native_worker(config):
+    if config.get("speech_backend") != "nemo":
+        return False
+    targets = [t for t in (config.get("targets") or []) if t]
+    return not targets or config.get("translation_backend") == "llama"
+
+
 class WorkerSession:
     def __init__(self, config, callback=None):
         self.events = queue.Queue()
@@ -149,8 +175,11 @@ class WorkerSession:
         self.callback = callback
         self.waiting_ready = True
         self.lock = threading.Lock()
-        self.process = subprocess.Popen([sys.executable, "-u", str(WORKER_DIR / "worker.py")],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
+        native_worker = find_native_worker() if _can_use_native_worker(config) else None
+        self.native = native_worker is not None
+        command = [str(native_worker)] if native_worker is not None else [sys.executable, "-u", str(WORKER_DIR / "worker.py")]
+        self.process = subprocess.Popen(command,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1"}, **hidden_process())
         self.readers = [threading.Thread(target=self._read, daemon=True),
                         threading.Thread(target=self._logs, daemon=True)]
@@ -160,7 +189,10 @@ class WorkerSession:
 
     def _read(self):
         try:
-            for line in self.process.stdout:
+            for raw in self.process.stdout:
+                line = raw.decode("utf-8").strip()
+                if not line:
+                    continue
                 event = json.loads(line)
                 timestamp = time.monotonic()
                 if self.waiting_ready:
@@ -175,15 +207,26 @@ class WorkerSession:
 
     def _logs(self):
         try:
-            for line in self.process.stderr:
-                self.logs.append(redact(line.strip()[:2000]))
+            for raw in self.process.stderr:
+                line = raw.decode("utf-8", errors="replace").strip()
+                self.logs.append(redact(line[:2000]))
         except (ValueError, OSError):
             pass
 
     def send(self, event):
+        payload = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
         with self.lock:
-            self.process.stdin.write(json.dumps(event) + "\n")
+            self.process.stdin.write(payload)
             self.process.stdin.flush()
+
+    def send_audio(self, pcm):
+        if self.native:
+            frame = b"\x00" + struct.pack("<I", len(pcm)) + pcm
+            with self.lock:
+                self.process.stdin.write(frame)
+                self.process.stdin.flush()
+            return
+        self.send({"type": "audio", "pcm": base64.b64encode(pcm).decode("ascii")})
 
     def ready(self, timeout=180, cancelled=None):
         deadline = time.monotonic() + timeout

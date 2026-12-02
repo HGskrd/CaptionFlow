@@ -142,6 +142,84 @@ class DualDelayTest(unittest.TestCase):
         self.assertEqual(first._smel["history"], [1, 2, 3])
         self.assertTrue(first.closed and second.closed)
 
+    def test_batched_mel_ingestion_encodes_per_window_and_keeps_remainder(self):
+        from voxtral_stream import _enable_batched_mel_ingestion
+        class FakeArray:
+            def __init__(self, width):
+                self.shape = (128, width)
+            def __getitem__(self, item):
+                sl = item[1]
+                start, stop, _ = sl.indices(self.shape[1])
+                return FakeArray(stop - start)
+        class FakeMX:
+            @staticmethod
+            def concatenate(parts, axis=0):
+                return FakeArray(sum(p.shape[1] for p in parts))
+        calls = []
+        session = SimpleNamespace(
+            _pending_mel=FakeArray(4),
+            _mel_frame_group=8,
+            _senc=SimpleNamespace(_sw=16),
+            _encode_mel=lambda chunk: calls.append(chunk.shape[1]),
+        )
+        with patch.dict(sys.modules, {"mlx": SimpleNamespace(core=FakeMX), "mlx.core": FakeMX}):
+            _enable_batched_mel_ingestion(session)
+            # 4 pending + 46 incoming = 50 frames -> 48 usable (split into 32 + 16), 2 pending.
+            session._ingest_mel(FakeArray(46))
+        self.assertEqual(calls, [32, 16])
+        self.assertEqual(session._pending_mel.shape, (128, 2))
+
+    def test_dual_delay_drops_draft_decoder_temporarily_when_catching_up_backlog(self):
+        class Scale(int):
+            def astype(self, dtype):
+                return self
+        class Session:
+            def __init__(self, delay):
+                self.delay = delay
+                self.done = False
+            def feed(self, samples): pass
+            def close(self): self.done = True
+            def step(self, **kwargs):
+                return [f"d{self.delay} "] if not self.done else []
+        class Model:
+            encoder = SimpleNamespace(conv_layers_0_conv=SimpleNamespace(
+                conv=SimpleNamespace(weight=SimpleNamespace(dtype="float16"))))
+            decoder = SimpleNamespace(_ada_scales=None)
+            _ada_scale_delay = None
+            created = []
+            def create_streaming_session(self, transcription_delay_ms, **kwargs):
+                self._ensure_ada_scales(transcription_delay_ms)
+                self.created.append(transcription_delay_ms)
+                return Session(transcription_delay_ms)
+            def _ensure_ada_scales(self, delay):
+                if self._ada_scale_delay != delay:
+                    self.decoder._ada_scales = [Scale(delay)]
+                    self._ada_scale_delay = delay
+        class Inbox:
+            def __init__(self):
+                self.queued_samples = 48000
+                self.jobs = collections.deque([(0, [], True), (1, [], True)])
+            def next_stream(self):
+                if not self.jobs:
+                    return None
+                job = self.jobs.popleft()
+                if job[0] == 1:
+                    self.queued_samples = 0
+                return job
+        class Audio:
+            def __init__(self, model, decoders):
+                self.sessions = [d.session for d in decoders]
+            def feed(self, samples, final):
+                for session in self.sessions:
+                    session.feed(samples)
+                    if final:
+                        session.close()
+        model, events = Model(), []
+        with patch("voxtral_stream.SharedAudio", Audio), patch("voxtral_stream._clear_mlx_cache"):
+            run_voxtral_stream(Inbox(), model, "en", lambda *a, **kw: events.append((a, kw)), (240, 2400))
+        # Utterance 0 had >2s backlog -> only slow (2400); utterance 1 caught up -> dual (240, 2400).
+        self.assertEqual(model.created, [2400, 240, 2400])
+
 
 if __name__ == "__main__":
     unittest.main()

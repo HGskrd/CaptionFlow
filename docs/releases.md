@@ -1,6 +1,6 @@
 # Releases
 
-Use one `vX.Y.Z` release containing both Windows installers, the Mac installers, Linux portable archive, Arch pacman package, `PKGBUILD` and `SHA256SUMS.txt`. Do not publish platform-only releases or relabel old binaries. Keep notes under 100 words, covering changes and installation requirements; store test details in this repository.
+Use one `vX.Y.Z` release containing both Windows installers, the Mac installers, Linux AppImage and portable archive, Arch pacman package, `PKGBUILD` and `SHA256SUMS.txt`. Do not publish platform-only releases or relabel old binaries. Keep notes under 100 words, covering changes and installation requirements; store test details in this repository.
 
 `Sources/CaptionFlow/Resources/worker/release.json` is the version and increasing update sequence shared by the clients and packaging. The Rust package version must match. GPUI is the release frontend on all platforms. `script/build_and_run.sh` builds and launches a development Mac app; `script/test_native.sh` runs the native suite.
 
@@ -42,7 +42,9 @@ Linux x86_64 uses GPUI with X11/Wayland and the shared portable engine. Run the
 packages the GPUI executable, audio DSP and Python wheels, installs the extracted
 archive offline as an unprivileged user, and checks preview/shutdown under Xvfb
 with software Vulkan. Attach `CaptionFlow-Linux-x86_64.tar.gz` from the verified
-artifact to the unified release and append its checksum. Label it as a preview
+artifact to the unified release. The same run builds and verifies the standalone
+`CaptionFlow-Linux-x86_64.AppImage` on Ubuntu 24.04 in a separate job. Attach both
+Linux downloads and include their checksums. Label them as a preview
 until physical microphone, monitor capture and hardware Vulkan are checked.
 Linux component updates are disabled; install new archives manually.
 

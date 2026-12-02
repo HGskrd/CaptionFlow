@@ -222,10 +222,12 @@ class AudioInbox:
             utterance, samples, final = self.stream_jobs.popleft()
             chunks = [samples]
             size = len(samples)
-            # Amortize encoder launches when a small backlog exists. Do not
-            # wait to fill a batch, cross utterances or lose final markers.
+            # Amortize encoder launches when a backlog exists. Do not wait to
+            # fill a batch, cross utterances or lose final markers. Widen the
+            # batch cap only when more than 2 seconds behind live audio.
+            batch_limit = 32000 if self.queued_samples > 32000 else 6400
             while (not final and self.stream_jobs and self.stream_jobs[0][0] == utterance
-                   and size + len(self.stream_jobs[0][1]) <= 6400):
+                   and size + len(self.stream_jobs[0][1]) <= batch_limit):
                 _, chunk, final = self.stream_jobs.popleft()
                 chunks.append(chunk)
                 size += len(chunk)
@@ -235,8 +237,16 @@ class AudioInbox:
             return utterance, self.np.concatenate(chunks) if len(chunks) > 1 else samples, final
 
 
+def configure_mlx_memory():
+    import mlx.core as mx
+    # Limit idle Metal buffers across utterances and varying input shapes
+    # while keeping model weights and active KV caches unrestricted.
+    mx.set_cache_limit(256 * 1024 * 1024)
+
+
 class PrefixTranslator:
     def __init__(self, model_path):
+        configure_mlx_memory()
         from mlx_lm import load
         from mlx_lm.models.cache import make_prompt_cache, can_trim_prompt_cache
         tokenizer_config = {"trust_remote_code": False}
@@ -326,26 +336,36 @@ class TranslationDispatcher:
             self.translator = self.translator_factory(self.model_path)
             self.ready.set()
             next_partial = 0.0
+            speech_wait_deadline = None
             while True:
                 with self.condition:
                     self.condition.wait_for(lambda: self.jobs or self.closed)
                     if not self.jobs:
                         return
-                    # Both models use the same GPU. Give speech a chance to
-                    # catch up before launching another translation; pending
-                    # partials continue to coalesce during this short wait.
+                    now = time.monotonic()
+                    # Both models use the same GPU. Defer partials while speech
+                    # is catching up; bound deferral for finalized captions so
+                    # completed utterances do not starve behind sustained bursts.
                     if not self.closed and self.speech_backlog() > 3200:
-                        self.condition.wait(timeout=0.02)
-                        continue
+                        if not self.jobs[0][4]:
+                            speech_wait_deadline = None
+                            self.condition.wait(timeout=0.02)
+                            continue
+                        if speech_wait_deadline is None:
+                            speech_wait_deadline = now + 1.0
+                        if now < speech_wait_deadline:
+                            self.condition.wait(timeout=min(0.02, speech_wait_deadline - now))
+                            continue
                     # A bounded cadence coalesces the draft/correction burst
                     # before launching another full translation. Finals and
                     # shutdown bypass the wait; submit() can replace the job.
-                    remaining = next_partial - time.monotonic()
+                    remaining = next_partial - now
                     if remaining > 0 and not self.closed and not self.jobs[0][4]:
                         self.condition.wait(timeout=remaining)
                         continue
                     job = self.jobs.popleft()
-                    next_partial = time.monotonic() + self.partial_interval
+                    speech_wait_deadline = None
+                    next_partial = now + self.partial_interval
                 utterance, text, language, revision, _ = job
                 for target in self.targets:
                     self.translator.translate(text, target, language, revision, str(utterance))
@@ -423,6 +443,8 @@ def run_snapshot_speech(inbox, engine, model, model_path, source_language, publi
             result = model.generate(mx.array(samples, dtype=mx.float32))
             text = " ".join(result.text.split())
             language = getattr(result, "language", None) or source_language
+        if final and not engine.endswith("_cpu"):
+            mx.clear_cache()
         if not text or (text == last_text and utterance == last_utterance and (not final or last_final)):
             continue
         last_text = text
@@ -437,11 +459,14 @@ def configure_managed_runtime(configuration, progress):
         return
     from runtime_assets import install, platform_key
     intel = platform_key() == "macos-x86_64"
+    native_translation = bool(configuration.get("targets")) and (
+        intel or configuration.get("translation_model") == "tencent/Hy-MT2-1.8B-GGUF"
+    )
     managed = install(Path(configuration["cache_dir"]).parent, "cpu" if intel else "metal",
-                      translation=intel and bool(configuration.get("targets")),
+                      translation=native_translation,
                       allow_network=configuration.get("allow_downloads", False), progress=progress)
     keys = ["speech_backend", "native_backend", "native_sdk", "speech_model", "gpu", "nemotron_right_context"]
-    if intel and configuration.get("targets"):
+    if native_translation:
         keys += ["translation_backend", "translation_model_type", "translation_model", "llama_server"]
     for key in keys:
         configuration[key] = managed[key]
@@ -474,16 +499,13 @@ def main():
         speech_model = CompactCPU(engine.removesuffix("_cpu"), speech)
     elif engine == "whisper":
         import mlx.core as mx
+        configure_mlx_memory()
         from mlx_whisper.transcribe import ModelHolder
         ModelHolder.get_model(speech, mx.float16)
     else:
         os.environ["MLX_AUDIO_CACHE_DIR"] = str(Path(cache_dir) / "converted")
         from mlx_audio.stt.utils import load_model
-        if engine == "voxtral_realtime":
-            import mlx.core as mx
-            # Limit idle Metal buffers across utterances while keeping
-            # model weights and live decoder allocations unrestricted.
-            mx.set_cache_limit(1024 ** 3)
+        configure_mlx_memory()
         speech_model = load_model(speech, model_type=engine)
         if engine == "voxtral_realtime":
             prepare_voxtral_model(speech_model)

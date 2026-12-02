@@ -52,7 +52,12 @@ final class LiveCaptionTests: XCTestCase {
         XCTAssertFalse(document.visibleTokens(for: .transcript).isEmpty)
         document.update("New speech.", id: "b", revision: 1, final: true, at: start.addingTimeInterval(7))
         XCTAssertEqual(document.visibleTokens(for: .rolling).map(\.text).joined(), "New speech.")
+        let beforeRestore = document.version
         document.restore()
+        XCTAssertGreaterThan(document.version, beforeRestore)
+        let afterRestore = document.version
+        document.restore()
+        XCTAssertEqual(document.version, afterRestore)
         XCTAssertTrue(document.visibleTokens(for: .rolling).map(\.text).joined().contains("One two three."))
     }
 

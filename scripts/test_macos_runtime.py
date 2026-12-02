@@ -57,6 +57,19 @@ class MacRuntimeTests(unittest.TestCase):
         self.assertEqual(config["translation_model"], "saved-mlx-model")
         self.assertNotIn("translation_backend", config)
 
+    def test_apple_silicon_gguf_translation_installs_native_llama(self):
+        config = self.configuration(["French"])
+        config["translation_model"] = "tencent/Hy-MT2-1.8B-GGUF"
+        managed = self.managed() | {"native_backend": "metal", "gpu": 0}
+        with patch("runtime_assets.platform_key", return_value="macos-aarch64"), \
+             patch("runtime_assets.install", return_value=managed) as install:
+            configure_managed_runtime(config, lambda _: None)
+        self.assertEqual(install.call_args.args[1], "metal")
+        self.assertTrue(install.call_args.kwargs["translation"])
+        self.assertEqual(config["translation_backend"], "llama")
+        self.assertEqual(config["llama_server"], "/llama-server")
+        self.assertEqual(config["translation_model"], "/translation.gguf")
+
 
 if __name__ == "__main__":
     unittest.main()

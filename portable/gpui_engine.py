@@ -24,9 +24,10 @@ from transcript_scroll import Span, anchor_at, position_for
 
 
 class Backend(Window):
-    def __init__(self, data, transcript_event=None, auto_prepare=True):
+    def __init__(self, data, transcript_event=None, auto_prepare=True, live_event=None):
         super().__init__(data, smoke_test=True)
         self.transcript_event = transcript_event or (lambda event: None)
+        self.live_event = live_event or (lambda event: None)
         self.archiving = False
         self.session_id = str(uuid.uuid4())
         self.quitting = False
@@ -214,13 +215,20 @@ class Backend(Window):
             self.previewed = True
             self.session_id = str(uuid.uuid4()); self.positions.clear()
             self.original.reset(); self.translated.reset()
+            self.live_event({'type': 'preview_begin'})
+            preview_text = 'Live captions, clear and easy to follow.'
             self.original.receive({'type': 'source', 'caption_id': 'preview', 'revision': 1,
-                                   'text': 'Live captions, clear and easy to follow.', 'final': True})
+                                   'text': preview_text, 'final': True})
+            self.live_event({'type': 'preview_source', 'caption_id': 'preview', 'revision': 1,
+                             'text': preview_text, 'final': True})
             samples = {'French': 'Des sous-titres en direct, clairs et faciles à suivre.', 'Spanish': 'Subtítulos en directo, claros y fáciles de seguir.', 'German': 'Live-Untertitel, klar und leicht zu verfolgen.'}
             for language, pane in self.translation_panes.items():
                 pane.reset()
+                sample = samples.get(language, f'{language} · sample translation')
                 self.receive({'type':'translation', 'caption_id':'preview','revision':1,'language':language,
-                              'text':samples.get(language, f'{language} · sample translation'), 'final':True})
+                              'text':sample, 'final':True})
+                self.live_event({'type': 'preview_translation', 'caption_id': 'preview', 'revision': 1,
+                                 'language': language, 'text': sample, 'final': True})
         elif kind == 'backToLive':
             if self.linked or not value.get('lane'): self.positions.clear()
             else: self.positions.pop(value['lane'], None)
@@ -380,10 +388,14 @@ class Backend(Window):
             self._setup_notice = event.get('notice', '')
             return
         if event['type'] == 'speaker':
+            self.live_event(event)
             self.speakers[str(event['caption_id'])] = str(event['speaker_id'])
             if len(self.speakers) > 256:
                 retained = {str(entry['id']) for entry in self.original.document.entries}
                 self.speakers = {key:value for key,value in self.speakers.items() if key in retained}
+        elif event['type'] == 'speech_activity':
+            self.live_event({'type': 'speech_activity'})
+            super().receive(event)
         elif event['type'] == 'translation':
             pane = self.translation_panes.get(event.get('language'))
             if pane: pane.receive(event, translated=True)
@@ -403,11 +415,11 @@ class Backend(Window):
         font.setPixelSize(int(self.extra['fontSize']))
         metrics = QFontMetricsF(font)
         line_height = metrics.height() + 5
-        tokens = pane.document.tokens(pane.mode)
-        by_token = {token.id: entry['id'] for entry in pane.document.entries for token in entry['tokens']}
-        signature = (tuple((w.id, w.text) for w in tokens), self.width, self.extra['fontSize'], self.extra['typeface'], pane.mode)
+        signature = (id(pane.document), pane.document.version, pane.document.cleared, self.width, self.extra['fontSize'], self.extra['typeface'], pane.mode)
         cached = self.layout_cache.get(key, {})
         if cached.get('signature') != signature:
+            tokens = pane.document.tokens(pane.mode)
+            by_token = {token.id: entry['id'] for entry in pane.document.entries for token in entry['tokens']}
             rows, words, used = [], [], 0
             def flush():
                 nonlocal words, used
@@ -450,7 +462,7 @@ class Backend(Window):
         return {'id': key, 'mode': pane.mode, 'rows': rows, 'capacity': capacity, 'offset': offset or 0,
                 'followsLive': key not in self.positions, 'pending': False}, line_height
 
-    def snapshot(self):
+    def snapshot(self, include_canvas=True):
         running = self.archiving or (self.task is not None and self.task.is_alive())
         settings = self.display_settings
         elapsed = int(time.monotonic() - self.activity_started)
@@ -503,23 +515,33 @@ class Backend(Window):
                   disabled=running or not self.extra.get('diarizationModel')),
         ])
         models = [section('Models', model_fields)]
-        lanes, line_height = [], self.extra['fontSize'] * 1.3
-        for pane, key in [(self.original, 'original')] + [(pane, 'translation:' + lang) for lang, pane in self.translation_panes.items()]:
-            if key == 'original' and self.extra['displayMode'] == 'Translation': continue
-            if key.startswith('translation:') and self.extra['displayMode'] == 'Original': continue
-            lane, line_height = self.lane(pane,key); lanes.append(lane)
-        return {'preferences': self.extra, 'sections': [style,language,models],
-                'canvas': {'session': self.session_id, 'lanes': lanes, 'lineHeight': line_height,
-                           'fontFamily': 'Segoe UI' if self.extra['typeface'] == 'System' else self.extra['typeface'],
-                           'systemFont': self.extra['typeface'] == 'System', 'linked': self.linked,
-                           'gentleAnimation': settings['animation']},
-                'original': ''.join(w.text for w in self.original.document.tokens('Transcript')),
-                'translations': {lang: ''.join(w.text for w in pane.document.tokens('Transcript')) for lang,pane in self.translation_panes.items()},
-                'active': running, 'listening': running and self.activity == 'listening', 'stopping': running and self.cancelled.is_set(),
-                'busy': running and self.activity == 'loading', 'installing': installing,
-                'installed': installed, 'online': self.feedback.allowed, 'offlineOnly': self.feedback.offline_only,
-                'phase': phase, 'inputStatus': phase, 'audioState': 'Waiting for speech…',
-                'notice': self.notice, 'error': self.failure_message, 'shutdownComplete': self.quitting and not running}
+        preferences = {
+            **self.extra,
+            'captionPresentation': settings['original'],
+            'translationPresentation': settings['translation'],
+            'captionVisibleLines': settings['lines'],
+            'captionClearAfter': settings['clear_after'],
+            'captionGentleAnimation': settings['animation'],
+        }
+        result = {'preferences': preferences, 'sections': [style,language,models],
+                  'active': running, 'listening': running and self.activity == 'listening', 'stopping': running and self.cancelled.is_set(),
+                  'busy': running and self.activity == 'loading', 'installing': installing,
+                  'installed': installed, 'online': self.feedback.allowed, 'offlineOnly': self.feedback.offline_only,
+                  'phase': phase, 'inputStatus': phase, 'audioState': 'Waiting for speech…',
+                  'notice': self.notice, 'error': self.failure_message, 'shutdownComplete': self.quitting and not running}
+        if include_canvas:
+            lanes, line_height = [], self.extra['fontSize'] * 1.3
+            for pane, key in [(self.original, 'original')] + [(pane, 'translation:' + lang) for lang, pane in self.translation_panes.items()]:
+                if key == 'original' and self.extra['displayMode'] == 'Translation': continue
+                if key.startswith('translation:') and self.extra['displayMode'] == 'Original': continue
+                lane, line_height = self.lane(pane,key); lanes.append(lane)
+            result['canvas'] = {'session': self.session_id, 'lanes': lanes, 'lineHeight': line_height,
+                                'fontFamily': 'Segoe UI' if self.extra['typeface'] == 'System' else self.extra['typeface'],
+                                'systemFont': self.extra['typeface'] == 'System', 'linked': self.linked,
+                                'gentleAnimation': settings['animation']}
+            result['original'] = ''.join(w.text for w in self.original.document.tokens('Transcript'))
+            result['translations'] = {lang: ''.join(w.text for w in pane.document.tokens('Transcript')) for lang,pane in self.translation_panes.items()}
+        return result
 
 
 def main():
@@ -533,7 +555,8 @@ def main():
     def send(value):
         wire.write(json.dumps(value, ensure_ascii=False, separators=(',', ':')) + '\n')
         wire.flush()
-    backend = Backend(data, transcript_event=lambda event: send({'transcriptEvent': event}))
+    backend = Backend(data, transcript_event=lambda event: send({'transcriptEvent': event}),
+                      live_event=lambda event: send({'liveEvent': event}))
     commands = queue.Queue(maxsize=128)
     def read():
         for line in sys.stdin:
@@ -548,15 +571,16 @@ def main():
             try: backend.command(commands.get_nowait())
             except queue.Empty: break
             except Exception as exc: backend.failure_message = str(exc)
-        state = backend.snapshot()
+        state = backend.snapshot(include_canvas=False)
         encoded = json.dumps(state, ensure_ascii=False, separators=(',', ':'))
         if encoded != previous:
             wire.write(encoded + '\n'); wire.flush(); previous = encoded
         if state['shutdownComplete']:
             evidence = os.environ.get('CAPTIONFLOW_SMOKE_EVIDENCE')
             if evidence:
+                original_len = sum(len(w.text) for w in backend.original.document.tokens('Transcript'))
                 Path(evidence).write_text(json.dumps({'preview': backend.previewed,
-                    'original_characters': len(state['original']), 'shutdown_received': True}), encoding='utf-8')
+                    'original_characters': original_len, 'shutdown_received': True}), encoding='utf-8')
             app.quit()
     timer = QTimer(); timer.timeout.connect(tick); timer.start(33)
     app.exec()

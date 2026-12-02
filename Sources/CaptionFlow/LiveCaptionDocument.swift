@@ -12,6 +12,7 @@ struct LiveCaptionDocument {
     private(set) var utterances: [Utterance] = []
     private(set) var phrase: [CaptionToken] = []
     private(set) var lastChange = Date.distantPast
+    private(set) var version: UInt64 = 0
     private var nextID = 0
     private var phraseCaptionID = ""
     private var phraseRevision = -1
@@ -95,13 +96,20 @@ struct LiveCaptionDocument {
             utterances[0].tokens = Array(utterances[0].tokens.suffix(Self.maximumTokens))
         }
         if phrase.count > Self.maximumTokens { phrase = Array(phrase.suffix(Self.maximumTokens)) }
+        version &+= 1
     }
 
-    mutating func restore() { cleared = false; hiddenTokenIDs = [] }
+    mutating func restore() {
+        if cleared || !hiddenTokenIDs.isEmpty {
+            cleared = false; hiddenTokenIDs = []
+            version &+= 1
+        }
+    }
 
     mutating func clearIfIdle(seconds: Int, lastSpeech: Date, now: Date = Date()) {
         if seconds > 0, now.timeIntervalSince(max(lastChange, lastSpeech)) >= Double(seconds) {
             cleared = true; hiddenTokenIDs = Set((tokens + phrase).map(\.id))
+            version &+= 1
         }
     }
 

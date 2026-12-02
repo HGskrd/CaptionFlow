@@ -41,6 +41,7 @@ class CaptionDocument:
         self.hidden_ids = set()
         self.phrase_caption = None
         self.phrase_revision = -1
+        self.version = 0
 
     def update(self, text, caption_id, revision, final=False, hold_revisions=False, now=None):
         # Words keep their following whitespace. Unspaced text is split by the
@@ -89,6 +90,7 @@ class CaptionDocument:
             total -= len(self.entries.pop(0)["tokens"])
         if len(self.entries) == 1: self.entries[0]["tokens"] = self.entries[0]["tokens"][-10_000:]
         self.phrase = self.phrase[-10_000:]
+        self.version += 1
 
     def tokens(self, mode):
         if mode != "Transcript" and self.cleared: return []
@@ -105,6 +107,7 @@ class CaptionDocument:
         if seconds and now-max(self.last_change, last_speech) >= seconds:
             self.cleared = True
             self.hidden_ids = {word.id for word in self.tokens("Transcript")+self.phrase}
+            self.version += 1
 
 
 class RollingCanvas(QWidget):

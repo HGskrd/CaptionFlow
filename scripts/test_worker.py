@@ -130,6 +130,7 @@ class CaptionsTest(unittest.TestCase):
                 with patch.dict(sys.modules, {'mlx': mlx, 'mlx.core': mlx.core, 'mlx_whisper': whisper}):
                     run_snapshot_speech(inbox, engine, model, 'unused', 'en', lambda *args: events.append(args))
                 self.assertEqual([(e[0], e[3]) for e in events], [(0, False), (0, True), (1, True)])
+                self.assertEqual(mlx.core.clear_cache.call_count, 2)
 
     def test_gpu_readiness_waits_for_offload_log_and_rejects_zero_or_missing_layers(self):
         import io

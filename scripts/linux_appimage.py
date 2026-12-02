@@ -59,6 +59,7 @@ def bundle_libraries(staging, python_lib, temporary):
     qt = site_packages / "PySide6"
     files = [
         staging / "CaptionFlowGPUI", staging / "portable/caption_audio.so",
+        *(path for path in (staging / "CaptionFlowWorker", staging / "CaptionFlowAudio") if path.is_file()),
         staging / "python/bin/python3",
         *python_lib.glob("lib-dynload/*.so"),
         *(path for path in site_packages.rglob("*.so*") if not path.is_relative_to(qt)),

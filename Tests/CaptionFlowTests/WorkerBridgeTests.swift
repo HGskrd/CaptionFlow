@@ -123,4 +123,59 @@ final class WorkerBridgeTests: XCTestCase {
         try FileManager.default.removeItem(at: python)
         XCTAssertFalse(WorkerBridge.runtimeIsInstalled(at: runtime, requirements: requirements))
     }
+
+    func testResolveNativeConfigurationRoutesInstalledNemotronToNativeWorker() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = Preferences.supportsMLX ? "macos-aarch64-metal" : "macos-x86_64-cpu"
+        let sdk = root.appendingPathComponent("runtimes/nemo-\(key)")
+        let models = root.appendingPathComponent("models")
+        try FileManager.default.createDirectory(at: sdk, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        let cfg: [String: Any] = [
+            "type": "configure",
+            "speech_model": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+            "targets": [] as [String],
+        ]
+        // Missing SDK/model markers with allow_downloads disabled -> nil.
+        XCTAssertNil(WorkerBridge.resolveNativeConfiguration(cfg, support: root))
+        // With allow_downloads enabled, first-run Nemotron + GGUF routes straight to CaptionFlowWorker natively.
+        var firstRun = cfg
+        firstRun["allow_downloads"] = true
+        firstRun["targets"] = ["French"]
+        firstRun["translation_model"] = Preferences.hyMT2GGUFTranslationModel
+        XCTAssertNotNil(WorkerBridge.resolveNativeConfiguration(firstRun, support: root))
+
+        try Data("ok".utf8).write(to: sdk.appendingPathComponent(".complete"))
+        try Data("gguf".utf8).write(to: models.appendingPathComponent("nemotron-3.5-asr-streaming-0.6b.q8_0.gguf"))
+        let resolved = try XCTUnwrap(WorkerBridge.resolveNativeConfiguration(cfg, support: root))
+        XCTAssertEqual(resolved["speech_backend"] as? String, "nemo")
+        XCTAssertEqual(resolved["native_sdk"] as? String, sdk.path)
+        XCTAssertEqual(resolved["gpu"] as? Int, Preferences.supportsMLX ? 0 : -1)
+
+        // MLX translation targets on Apple Silicon still route to Python, while
+        // installed GGUF Hy-MT2 + llama-server routes directly to CaptionFlowWorker.
+        if Preferences.supportsMLX {
+            var withMLXTargets = cfg
+            withMLXTargets["targets"] = ["French"]
+            withMLXTargets["translation_model"] = Preferences.hyMT2TranslationModel
+            XCTAssertNil(WorkerBridge.resolveNativeConfiguration(withMLXTargets, support: root))
+
+            let llamaDir = root.appendingPathComponent("runtimes/llama-macos-aarch64")
+            try FileManager.default.createDirectory(at: llamaDir, withIntermediateDirectories: true)
+            try Data("ok".utf8).write(to: llamaDir.appendingPathComponent(".complete"))
+            let server = llamaDir.appendingPathComponent("llama-server")
+            try FileManager.default.createSymbolicLink(at: server, withDestinationURL: URL(fileURLWithPath: "/bin/cat"))
+            let gguf = models.appendingPathComponent("Hy-MT2-1.8B-Q4_K_M.gguf")
+            try Data("gguf".utf8).write(to: gguf)
+
+            var withGGUFTargets = cfg
+            withGGUFTargets["targets"] = ["French"]
+            withGGUFTargets["translation_model"] = Preferences.hyMT2GGUFTranslationModel
+            let resolvedTx = try XCTUnwrap(WorkerBridge.resolveNativeConfiguration(withGGUFTargets, support: root))
+            XCTAssertEqual(resolvedTx["translation_backend"] as? String, "llama")
+            XCTAssertEqual(resolvedTx["translation_model"] as? String, gguf.path)
+            XCTAssertEqual(URL(fileURLWithPath: try XCTUnwrap(resolvedTx["llama_server"] as? String)).resolvingSymlinksInPath(), server.resolvingSymlinksInPath())
+        }
+    }
 }

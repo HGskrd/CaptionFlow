@@ -12,6 +12,7 @@ final class WorkerBridge: @unchecked Sendable {
     private var queuedAudioBytes = 0
     private var acceptingAudio = false
     private var failed = false
+    private var useBinaryAudio = false
     private let readerFinished = DispatchGroup()
     var onEvent: (@Sendable ([String: Any]) -> Void)?
     var onExit: (@Sendable (String) -> Void)?
@@ -29,6 +30,101 @@ final class WorkerBridge: @unchecked Sendable {
     static func bundledPython(in resources: URL?) -> URL? {
         guard let path = resources?.appendingPathComponent("python/bin/python3"), FileManager.default.isExecutableFile(atPath: path.path) else { return nil }
         return path
+    }
+    static func nativeWorker(beside executable: URL? = Bundle.main.executableURL) -> URL? {
+        if let override = ProcessInfo.processInfo.environment["CAPTIONFLOW_NATIVE_WORKER"],
+           !override.isEmpty, FileManager.default.isExecutableFile(atPath: override) {
+            return URL(fileURLWithPath: override)
+        }
+        guard let sibling = executable?.deletingLastPathComponent().appendingPathComponent("CaptionFlowWorker"),
+              FileManager.default.isExecutableFile(atPath: sibling.path) else { return nil }
+        return sibling
+    }
+    static func resolveNativeConfiguration(_ configuration: [String: Any], support: URL = WorkerBridge.support) -> [String: Any]? {
+        if ProcessInfo.processInfo.environment["CAPTIONFLOW_FORCE_PYTHON_WORKER"] == "1" {
+            return nil
+        }
+        let targets = (configuration["targets"] as? [String])?.filter { !$0.isEmpty } ?? []
+        if configuration["speech_backend"] as? String == "nemo" {
+            if targets.isEmpty || configuration["translation_backend"] as? String == "llama" {
+                return configuration
+            }
+            return nil
+        }
+        guard configuration["speech_model"] as? String == "nvidia/nemotron-3.5-asr-streaming-0.6b" else {
+            return nil
+        }
+        let fm = FileManager.default
+        let intel = !Preferences.supportsMLX
+        let backend = intel ? "cpu" : "metal"
+        let key = intel ? "macos-x86_64-cpu" : "macos-aarch64-metal"
+        let sdk = support.appendingPathComponent("runtimes/nemo-\(key)")
+        let model = support.appendingPathComponent("models/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf")
+        let allowDownloads = configuration["allow_downloads"] as? Bool ?? false
+        let selectedTx = (configuration["translation_model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let txCompatibleWithNative: Bool = {
+            if targets.isEmpty { return true }
+            if selectedTx == Preferences.hyMT2GGUFTranslationModel || (intel && selectedTx.isEmpty) { return true }
+            if selectedTx.lowercased().hasSuffix(".gguf") {
+                return fm.fileExists(atPath: (selectedTx as NSString).expandingTildeInPath)
+            }
+            return false
+        }()
+        guard txCompatibleWithNative else { return nil }
+
+        // First-run zero-Python path: CaptionFlowWorker downloads & SHA-256 verifies
+        // the pinned NeMo SDK, Nemotron GGUF, optional Sortformer GGUF, and llama-server natively.
+        if allowDownloads,
+           !(fm.fileExists(atPath: sdk.appendingPathComponent(".complete").path) && fm.fileExists(atPath: model.path)) {
+            return configuration
+        }
+        guard fm.fileExists(atPath: sdk.appendingPathComponent(".complete").path),
+              fm.fileExists(atPath: model.path) else {
+            return nil
+        }
+        var resolved = configuration
+        resolved["speech_backend"] = "nemo"
+        resolved["native_backend"] = backend
+        resolved["native_sdk"] = sdk.path
+        resolved["speech_model"] = model.path
+        resolved["gpu"] = intel ? -1 : 0
+        resolved["nemotron_right_context"] = resolved["nemotron_right_context"] ?? 3
+
+        if let diar = (configuration["diarization_model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !diar.isEmpty {
+            let diarPath = diar == "nvidia/Nemotron-3-Diarization"
+                ? support.appendingPathComponent("models/Nemotron-3-Diarization.q8_0.gguf").path
+                : (diar as NSString).expandingTildeInPath
+            if !fm.fileExists(atPath: diarPath) {
+                if allowDownloads && diar == "nvidia/Nemotron-3-Diarization" {
+                    return configuration
+                }
+                return nil
+            }
+            resolved["diarization_model"] = diarPath
+        }
+
+        if !targets.isEmpty {
+            let txPath = selectedTx == Preferences.hyMT2GGUFTranslationModel || (intel && selectedTx.isEmpty)
+                ? support.appendingPathComponent("models/Hy-MT2-1.8B-Q4_K_M.gguf").path
+                : (selectedTx as NSString).expandingTildeInPath
+            let llamaKey = intel ? "macos-x86_64-cpu" : "macos-aarch64"
+            let llamaDir = support.appendingPathComponent("runtimes/llama-\(llamaKey)")
+            guard fm.fileExists(atPath: llamaDir.appendingPathComponent(".complete").path),
+                  fm.fileExists(atPath: txPath),
+                  let enumerator = fm.enumerator(at: llamaDir, includingPropertiesForKeys: nil),
+                  let llamaServer = (enumerator.allObjects as? [URL])?.first(where: { $0.lastPathComponent == "llama-server" && fm.isExecutableFile(atPath: $0.path) }) else {
+                if allowDownloads && (selectedTx == Preferences.hyMT2GGUFTranslationModel || intel) {
+                    return configuration
+                }
+                return nil
+            }
+            resolved["translation_backend"] = "llama"
+            resolved["translation_model_type"] = "hunyuan_v1_dense"
+            resolved["translation_model"] = txPath
+            resolved["llama_server"] = llamaServer.path
+        }
+        return resolved
     }
     static var python: URL { bundledPython(in: Bundle.main.resourceURL) ?? runtime.appendingPathComponent("bin/python3") }
     static var resources: URL {
@@ -118,8 +214,21 @@ final class WorkerBridge: @unchecked Sendable {
         }.value
     }
     func start(configuration: [String: Any], executable: URL = WorkerBridge.python, arguments: [String]? = nil) throws {
-        let p = Process(); p.executableURL = executable
-        p.arguments = arguments ?? ["-u", Self.resources.appendingPathComponent("worker.py").path]
+        var effectiveConfiguration = configuration
+        var launchExecutable = executable
+        var launchArguments = arguments ?? ["-u", Self.resources.appendingPathComponent("worker.py").path]
+        var binaryAudio = false
+        if arguments == nil, executable == Self.python,
+           let worker = Self.nativeWorker(),
+           let resolved = Self.resolveNativeConfiguration(configuration) {
+            effectiveConfiguration = resolved
+            launchExecutable = worker
+            launchArguments = []
+            binaryAudio = true
+        }
+        useBinaryAudio = binaryAudio
+        let p = Process(); p.executableURL = launchExecutable
+        p.arguments = launchArguments
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONUNBUFFERED"] = "1"; environment["TOKENIZERS_PARALLELISM"] = "false"
         environment["PYTHONDONTWRITEBYTECODE"] = "1" // Keep the signed resource directory immutable.
@@ -139,20 +248,24 @@ final class WorkerBridge: @unchecked Sendable {
             defer { readerFinished.leave() }
             var buffer = Data()
             while true {
-                let data = output.fileHandleForReading.availableData
-                if data.isEmpty { break }
-                buffer.append(data)
-                while let end = buffer.firstIndex(of: 10) {
-                    let line = buffer[..<end]; buffer.removeSubrange(...end)
-                    if let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { self?.onEvent?(value) }
+                let done = autoreleasepool { () -> Bool in
+                    let data = output.fileHandleForReading.availableData
+                    if data.isEmpty { return true }
+                    buffer.append(data)
+                    while let end = buffer.firstIndex(of: 10) {
+                        let line = buffer[..<end]; buffer.removeSubrange(...end)
+                        if let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { self?.onEvent?(value) }
+                    }
+                    return false
                 }
+                if done { break }
             }
             // Drain protocol errors before reporting a generic process exit.
             p.waitUntilExit()
             errors.fileHandleForReading.readabilityHandler = nil
             self?.onExit?("Inference worker exited (\(p.terminationStatus)).")
         }
-        send(configuration)
+        send(effectiveConfiguration)
     }
     func send(_ object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
@@ -185,6 +298,15 @@ final class WorkerBridge: @unchecked Sendable {
         catch { reportFailure("Could not deliver audio to the inference worker: \(error.localizedDescription)") }
     }
     private func writeAudio(_ data: Data) {
+        if useBinaryAudio {
+            var frame = Data(capacity: 5 + data.count)
+            frame.append(0)
+            var length = UInt32(data.count).littleEndian
+            withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
+            frame.append(data)
+            write(frame)
+            return
+        }
         do {
             let message = try JSONSerialization.data(withJSONObject: ["type": "audio", "pcm": data.base64EncodedString()])
             write(message + Data([10]))

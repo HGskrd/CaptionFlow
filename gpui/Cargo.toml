@@ -8,6 +8,14 @@ publish = false
 name = "CaptionFlowGPUI"
 path = "src/main.rs"
 
+[[bin]]
+name = "CaptionFlowWorker"
+path = "src/worker/main.rs"
+
+[[bin]]
+name = "CaptionFlowAudio"
+path = "src/audio/main.rs"
+
 [dependencies]
 env_logger = "0.11"
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }

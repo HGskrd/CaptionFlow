@@ -296,11 +296,12 @@ class Window(QMainWindow):
                         if pcm is None: break
                         now = time.monotonic()
                         if now-last_activity >= .25:
-                            samples = memoryview(pcm).cast("h")[::16]
-                            if samples and sum(value*value for value in samples)/len(samples) > (32768*float(config.get("silence_threshold", .008)))**2:
+                            samples = memoryview(pcm).cast("f")[::8]
+                            threshold = float(config.get("silence_threshold", .008))
+                            if samples and sum(value*value for value in samples)/len(samples) > threshold*threshold:
                                 self.signals.event.emit({"type": "speech_activity", "at": now}); last_activity = now
                         sending[0] = ("audio", time.monotonic())
-                        self.session.send({"type": "audio", "pcm": base64.b64encode(pcm).decode()})
+                        self.session.send_audio(pcm)
                         sending[0] = None
                     sending[0] = ("stop", time.monotonic())
                     self.session.stop(timeout=5)
@@ -342,7 +343,7 @@ class Window(QMainWindow):
             if self.feedback.allowed:
                 self.release = event["release"]; self.update.setText("Update to " + self.release["version"]); self.update.show()
         elif kind == "speech_activity":
-            self.last_speech = event["at"]
+            self.last_speech = event.get("at", time.monotonic())
         elif kind == "source":
             if event["revision"] < self.latest_revision: return
             self.latest_revision = event["revision"]

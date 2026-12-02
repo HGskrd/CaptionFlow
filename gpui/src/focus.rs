@@ -117,12 +117,19 @@ impl CaptionFlow {
             "Start listening".to_owned()
         };
         let history_open = self.history_view.is_some();
+        let preferences = &self.state["preferences"];
+        let display_mode = preferences["displayMode"].as_str().unwrap_or("Both");
+        let orig_transcript = preferences["captionPresentation"] == "Transcript";
+        let trn_transcript = preferences["translationPresentation"] == "Transcript";
+        let has_targets = preferences["targets"]
+            .as_array()
+            .is_some_and(|targets| !targets.is_empty());
         let transcript_open = !history_open
-            && self.state["canvas"]["lanes"]
-                .as_array()
-                .is_some_and(|lanes| {
-                    !lanes.is_empty() && lanes.iter().all(|lane| lane["mode"] == "Transcript")
-                });
+            && match display_mode {
+                "Original" => orig_transcript,
+                "Translation" => has_targets && trn_transcript,
+                _ => orig_transcript && (!has_targets || trn_transcript),
+            };
         let listen = div()
             .id("bar-listen")
             .h(px(34.))

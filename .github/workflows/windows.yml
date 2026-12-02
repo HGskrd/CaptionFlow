@@ -74,7 +74,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Manifest embedding failed' }
       - uses: ./.github/actions/sign-windows
         with:
-          files: ${{ github.workspace }}\gpui\target\release\CaptionFlowGPUI.exe
+          files: |
+            ${{ github.workspace }}\gpui\target\release\CaptionFlowGPUI.exe
+            ${{ github.workspace }}\gpui\target\release\CaptionFlowWorker.exe
+            ${{ github.workspace }}\gpui\target\release\CaptionFlowAudio.exe
           enabled: ${{ vars.WINDOWS_SIGNING_ENABLED }}
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -85,7 +88,10 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: GPUI-Windows
-          path: gpui/target/release/CaptionFlowGPUI.exe
+          path: |
+            gpui/target/release/CaptionFlowGPUI.exe
+            gpui/target/release/CaptionFlowWorker.exe
+            gpui/target/release/CaptionFlowAudio.exe
   build:
     if: inputs.diagnose_run == '' && inputs.package_run == ''
     needs: gpui

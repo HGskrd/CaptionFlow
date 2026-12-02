@@ -39,15 +39,17 @@ final class AppState: ObservableObject {
     @Published var originalDocument = LiveCaptionDocument()
     @Published var translationDocuments: [String: LiveCaptionDocument] = [:]
     private var lastSpeech = Date.distantPast
+    private var lastSpeechActivitySent = Date.distantPast
     private var previewTask: Task<Void, Never>?
     private var liveClearTask: Task<Void, Never>?
     @Published var originalTokens: [CaptionToken] = []
     @Published var translationTokens: [String: [CaptionToken]] = [:]
     @Published var error: String?
     @Published var capturePermissionIssue = false
-    @Published var capturedSeconds = 0.0
-    @Published var audioLevel: Float = 0
+    var capturedSeconds = 0.0
+    var audioLevel: Float = 0
     @Published var speakers: [String: String] = [:]
+    private(set) var speakerVersion: UInt64 = 0
     @Published var sourceEventCount = 0
     @Published var translationEventCount = 0
     private var sourceFile: URL?
@@ -88,6 +90,9 @@ final class AppState: ObservableObject {
     }
     var translationModelNote: String {
         if !Preferences.supportsMLX { return "Hy-MT2 · CPU · translates completed phrases" }
+        if preferences.translationModel == Preferences.hyMT2GGUFTranslationModel {
+            return "Hy-MT2 · GGUF · native Metal · zero Python"
+        }
         if preferences.translationModel == Preferences.hyMT2TranslationModel {
             return "Hy-MT2 · about 1.02 GB · translation-specific · 33 languages"
         }
@@ -123,6 +128,22 @@ final class AppState: ObservableObject {
             }
         }
     }
+    private var workerConfiguration: [String: Any] {
+        [
+            "type": "configure", "speech_model": preferences.effectiveSpeechModel,
+            "diarization_model": preferences.diarizationModel ?? "",
+            "translation_model": preferences.effectiveTranslationModel, "targets": preferences.displayMode == .original ? [] : preferences.targets,
+            "source_language": preferences.sourceLanguage, "allow_downloads": preferences.allowDownloads,
+            "cache_dir": WorkerBridge.support.appendingPathComponent("models").path,
+            "silence_threshold": preferences.silenceThreshold,
+            "voxtral_dual_delay": preferences.effectiveVoxtralDualDelay,
+            "voxtral_delay_ms": preferences.effectiveVoxtralDelayMS,
+            "voxtral_correction_delay_ms": preferences.effectiveVoxtralCorrectionDelayMS
+        ]
+    }
+    var canUseNativeWorker: Bool {
+        WorkerBridge.nativeWorker() != nil && WorkerBridge.resolveNativeConfiguration(workerConfiguration) != nil
+    }
     func start(file: URL? = nil) {
         guard !active, !installing else { return }
         capturePermissionIssue = false
@@ -132,13 +153,14 @@ final class AppState: ObservableObject {
             error = "Allow \(appName) in System Settings → Privacy & Security → Screen & System Audio Recording. If its switch is already enabled for an older build, remove and add only the \(appName) entry, then quit and reopen it."
             return
         }
-        guard installed else { install { [weak self] in self?.start(file: file) }; return }
+        guard installed || canUseNativeWorker else { install { [weak self] in self?.start(file: file) }; return }
         if preferences.displayMode != .original && preferences.targets.isEmpty {
             error = "Choose at least one translation language, or display Original only."; return
         }
         sourceFile = file
         resetPlayback()
         speakers = [:]
+        speakerVersion &+= 1
         capturedSeconds = 0; audioLevel = 0; sourceEventCount = 0; translationEventCount = 0
         error = nil; originalTokens = []; translationTokens = [:]; revision = -1
         busy = true; phase = "Loading local models…"; session = UUID()
@@ -151,7 +173,7 @@ final class AppState: ObservableObject {
         bridge.onEvent = { [weak self] event in
             DispatchQueue.main.async {
                 guard let self, self.session == id else { return }
-                if let type = event["type"] as? String, type == "source" || type == "translation" {
+                if let type = event["type"] as? String, type == "source" || type == "translation" || type == "speaker" || type == "speech_activity" {
                     self.onTranscriptEvent?(event)
                 }
                 self.receive(event)
@@ -159,17 +181,7 @@ final class AppState: ObservableObject {
         }
         bridge.onExit = { [weak self] message in DispatchQueue.main.async { guard let self, self.session == id, self.active, !self.stopping else { return }; self.fail(message) } }
         do {
-            try bridge.start(configuration: [
-                "type": "configure", "speech_model": preferences.effectiveSpeechModel,
-                "diarization_model": preferences.diarizationModel ?? "",
-                "translation_model": preferences.effectiveTranslationModel, "targets": preferences.displayMode == .original ? [] : preferences.targets,
-                "source_language": preferences.sourceLanguage, "allow_downloads": preferences.allowDownloads,
-                "cache_dir": WorkerBridge.support.appendingPathComponent("models").path,
-                "silence_threshold": preferences.silenceThreshold,
-                "voxtral_dual_delay": preferences.effectiveVoxtralDualDelay,
-                "voxtral_delay_ms": preferences.effectiveVoxtralDelayMS,
-                "voxtral_correction_delay_ms": preferences.effectiveVoxtralCorrectionDelayMS
-            ])
+            try bridge.start(configuration: workerConfiguration)
         } catch { fail(error.localizedDescription) }
     }
     func openCaptureSettings() {
@@ -191,9 +203,22 @@ final class AppState: ObservableObject {
                 bridge?.sendAudio(data)
                 DispatchQueue.main.async {
                     guard let self, self.session == id else { return }
+                    let previousSeconds = self.capturedSeconds
+                    let wasReceiving = self.audioLevel >= 0.0001
                     self.capturedSeconds += Double(data.count) / 64_000
                     self.audioLevel = level
-                    if Double(level) >= self.preferences.silenceThreshold { self.lastSpeech = Date() }
+                    if Double(level) >= self.preferences.silenceThreshold {
+                        let now = Date()
+                        self.lastSpeech = now
+                        if now.timeIntervalSince(self.lastSpeechActivitySent) >= 0.25 {
+                            self.lastSpeechActivitySent = now
+                            self.onTranscriptEvent?(["type": "speech_activity"])
+                        }
+                    }
+                    let isReceiving = level >= 0.0001
+                    if previousSeconds == 0 || Int(self.capturedSeconds) != Int(previousSeconds) || wasReceiving != isReceiving {
+                        self.objectWillChange.send()
+                    }
                 }
             }
             if let sourceFile {
@@ -217,9 +242,12 @@ final class AppState: ObservableObject {
             }
         case "speaker":
             if let caption = event["caption_id"] as? String, let speaker = event["speaker_id"] as? String {
-                speakers[caption] = speaker
-                let retained = Set(originalDocument.utterances.map(\.id))
-                if speakers.count > 256 { speakers = speakers.filter { retained.contains($0.key) } }
+                if speakers[caption] != speaker {
+                    speakers[caption] = speaker
+                    speakerVersion &+= 1
+                    let retained = Set(originalDocument.utterances.map(\.id))
+                    if speakers.count > 256 { speakers = speakers.filter { retained.contains($0.key) } }
+                }
             }
         case "source":
             sourceEventCount += 1
@@ -232,18 +260,20 @@ final class AppState: ObservableObject {
             let final = event["final"] as? Bool == true
             originalDocument.update(event["text"] as? String ?? "", id: captionID, revision: next, final: final)
             startLiveClearTimer()
-            let allowCorrections = event["revisable"] as? Bool == true || (isFileSession && final)
-            if let correction = originalStream.update(event["text"] as? String ?? "", id: captionID,
-                                                      allowCorrections: allowCorrections) {
-                originalRetention.reconcile(correction, preservingWindow: true)
-                originalTokens = preferences.effectiveCaptionFlow == .sentence
-                    ? originalStream.displayTokens
-                    : originalRetention.tokens(mode: preferences.effectiveCaptionFlow,
-                                               wordLimit: preferences.effectiveCaptionWordLimit,
-                                               timeLimit: preferences.effectiveCaptionTimeLimit)
+            if preferences.effectiveCaptionPresentation == .classic {
+                let allowCorrections = event["revisable"] as? Bool == true || (isFileSession && final)
+                if let correction = originalStream.update(event["text"] as? String ?? "", id: captionID,
+                                                          allowCorrections: allowCorrections) {
+                    originalRetention.reconcile(correction, preservingWindow: true)
+                    originalTokens = preferences.effectiveCaptionFlow == .sentence
+                        ? originalStream.displayTokens
+                        : originalRetention.tokens(mode: preferences.effectiveCaptionFlow,
+                                                   wordLimit: preferences.effectiveCaptionWordLimit,
+                                                   timeLimit: preferences.effectiveCaptionTimeLimit)
+                }
+                originalPacer.observe(pendingWords: originalStream.pendingCount)
+                playPendingWords()
             }
-            originalPacer.observe(pendingWords: originalStream.pendingCount)
-            playPendingWords()
         case "translation":
             translationEventCount += 1
             guard let translationRevision = event["revision"] as? Int,
@@ -254,23 +284,25 @@ final class AppState: ObservableObject {
                 event["text"] as? String ?? "", id: eventCaptionID, revision: translationRevision,
                 final: event["final"] as? Bool ?? false, holdRevisions: true)
             startLiveClearTimer()
-            if translationStreams[language] == nil { translationPacers[language] = CaptionPacer() }
-            let reconciliation = translationStreams[language, default: RevisableCaption()].update(
-                event["text"] as? String ?? "", id: eventCaptionID, generation: translationRevision,
-                final: event["final"] as? Bool ?? false
-            )
-            translationPacers[language]?.observe(pendingWords: translationStreams[language]?.pendingCount ?? 0)
-            if let reconciliation {
-                translationRetentions[language, default: CaptionRetentionBuffer()].reconcile(reconciliation)
-                translationTokens[language] = preferences.effectiveCaptionFlow == .sentence
-                    ? reconciliation.visibleTokens
-                    : translationRetentions[language, default: CaptionRetentionBuffer()].tokens(
-                        mode: preferences.effectiveCaptionFlow,
-                        wordLimit: preferences.effectiveCaptionWordLimit,
-                        timeLimit: preferences.effectiveCaptionTimeLimit
-                    )
+            if preferences.effectiveTranslationPresentation == .classic {
+                if translationStreams[language] == nil { translationPacers[language] = CaptionPacer() }
+                let reconciliation = translationStreams[language, default: RevisableCaption()].update(
+                    event["text"] as? String ?? "", id: eventCaptionID, generation: translationRevision,
+                    final: event["final"] as? Bool ?? false
+                )
+                translationPacers[language]?.observe(pendingWords: translationStreams[language]?.pendingCount ?? 0)
+                if let reconciliation {
+                    translationRetentions[language, default: CaptionRetentionBuffer()].reconcile(reconciliation)
+                    translationTokens[language] = preferences.effectiveCaptionFlow == .sentence
+                        ? reconciliation.visibleTokens
+                        : translationRetentions[language, default: CaptionRetentionBuffer()].tokens(
+                            mode: preferences.effectiveCaptionFlow,
+                            wordLimit: preferences.effectiveCaptionWordLimit,
+                            timeLimit: preferences.effectiveCaptionTimeLimit
+                        )
+                }
+                playPendingWords()
             }
-            playPendingWords()
         case "error": fail(event["message"] as? String ?? "Local inference failed.")
         default: break
         }
@@ -335,6 +367,12 @@ final class AppState: ObservableObject {
         return mode == .sentence ? step.visibleTokens : buffer.tokens(mode: mode, wordLimit: preferences.effectiveCaptionWordLimit, timeLimit: preferences.effectiveCaptionTimeLimit)
     }
     private func applyCaptionFlowPreferences() {
+        let usesClassic = preferences.effectiveCaptionPresentation == .classic || preferences.effectiveTranslationPresentation == .classic
+        if !usesClassic {
+            playbackTask?.cancel(); playbackTask = nil
+            expirationTask?.cancel(); expirationTask = nil
+            return
+        }
         let mode = preferences.effectiveCaptionFlow
         if mode == .sentence {
             originalTokens = originalStream.displayTokens
@@ -489,6 +527,7 @@ final class AppState: ObservableObject {
         originalTokens = []; translationTokens = [:]
         originalDocument = LiveCaptionDocument(); translationDocuments = [:]; revision = -1
         lastSpeech = .distantPast
+        onTranscriptEvent?(["type": "preview_begin"])
         let sentences = [
             "Live captions should be easy to follow, even when the speaker keeps talking.",
             "New words appear promptly. Completed lines stay still until another line needs room.",
@@ -504,12 +543,18 @@ final class AppState: ObservableObject {
                 for count in stride(from: 1, through: words.count, by: 1) {
                     guard let self, !Task.isCancelled else { return }
                     let final = count == words.count
+                    let text = words.prefix(count).joined()
+                    self.onTranscriptEvent?(["type": "preview_source", "caption_id": "preview-\(index)", "revision": index,
+                                             "text": text, "final": final])
                     self.receive(["type": "source", "caption_id": "preview-\(index)", "revision": index,
-                                  "text": words.prefix(count).joined(), "final": final])
+                                  "text": text, "final": final])
                     if final {
                         for language in self.preferences.targets {
+                            let translated = translations[language] ?? sentence
+                            self.onTranscriptEvent?(["type": "preview_translation", "caption_id": "preview-\(index)", "revision": index,
+                                                     "language": language, "text": translated, "final": true])
                             self.receive(["type": "translation", "caption_id": "preview-\(index)", "revision": index,
-                                          "language": language, "text": translations[language] ?? sentence, "final": true])
+                                          "language": language, "text": translated, "final": true])
                         }
                     }
                     do { try await Task.sleep(for: .milliseconds(100)) } catch { return }

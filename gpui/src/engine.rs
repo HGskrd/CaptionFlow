@@ -1,6 +1,14 @@
+fn dispatch_transcript_event(bytes: &[u8]) {
+    if let Ok(event) = serde_json::from_slice::<crate::document::LiveEvent>(bytes) {
+        crate::document::LIVE.lock().unwrap().receive(&event);
+    }
+    if let Ok(event) = serde_json::from_slice::<crate::history::Event>(bytes) {
+        crate::history::HISTORY.lock().unwrap().receive(event);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod native {
-    use crate::history::HISTORY;
     use libloading::Library;
     use serde_json::Value;
     use std::{
@@ -12,9 +20,7 @@ mod native {
     extern "C" fn receive_transcript(pointer: *const c_char) {
         // Swift owns the string for the duration of this callback.
         let bytes = unsafe { CStr::from_ptr(pointer) }.to_bytes();
-        if let Ok(event) = serde_json::from_slice(bytes) {
-            HISTORY.lock().unwrap().receive(event);
-        }
+        super::dispatch_transcript_event(bytes);
     }
 
     // The Swift engine is main-thread confined, as are all callers in this module.
@@ -75,7 +81,7 @@ pub use native::Engine;
 
 #[cfg(not(target_os = "macos"))]
 mod portable {
-    use crate::history::HISTORY;
+    use crate::{history::HISTORY, portable_engine::PortableEngine};
     use serde_json::{Value, json};
     use std::{
         io::{BufRead, BufReader, Write},
@@ -83,12 +89,40 @@ mod portable {
         process::{Child, ChildStdin, Command, Stdio},
         sync::{Arc, Mutex},
     };
-    pub struct Engine {
+
+    pub enum Engine {
+        Native(PortableEngine),
+        Legacy(LegacyEngine),
+    }
+
+    impl Engine {
+        pub fn load(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+            if std::env::var("CAPTIONFLOW_LEGACY_PY_ENGINE").ok().as_deref() == Some("1") {
+                Ok(Self::Legacy(LegacyEngine::load(root)?))
+            } else {
+                Ok(Self::Native(PortableEngine::load(root)?))
+            }
+        }
+        pub fn command(&self, command: Value) {
+            match self {
+                Self::Native(engine) => engine.command(command),
+                Self::Legacy(engine) => engine.command(command),
+            }
+        }
+        pub fn poll(&self) -> Option<Value> {
+            match self {
+                Self::Native(engine) => engine.poll(),
+                Self::Legacy(engine) => engine.poll(),
+            }
+        }
+    }
+
+    pub struct LegacyEngine {
         child: Mutex<Child>,
         input: Mutex<ChildStdin>,
         latest: Arc<Mutex<Option<Value>>>,
     }
-    impl Engine {
+    impl LegacyEngine {
         pub fn load(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
             #[cfg(target_os = "linux")]
             let python = std::env::var_os("CAPTIONFLOW_PYTHON")
@@ -143,8 +177,18 @@ mod portable {
                             .as_object_mut()
                             .and_then(|value| value.remove("transcriptEvent"))
                         {
+                            if let Ok(live) = serde_json::from_value(event.clone()) {
+                                crate::document::LIVE.lock().unwrap().receive(&live);
+                            }
                             if let Ok(event) = serde_json::from_value(event) {
                                 HISTORY.lock().unwrap().receive(event);
+                            }
+                        } else if let Some(event) = value
+                            .as_object_mut()
+                            .and_then(|value| value.remove("liveEvent"))
+                        {
+                            if let Ok(live) = serde_json::from_value(event) {
+                                crate::document::LIVE.lock().unwrap().receive(&live);
                             }
                         } else {
                             *receiver.lock().unwrap() = Some(value);
@@ -172,7 +216,7 @@ mod portable {
             self.latest.lock().unwrap().take()
         }
     }
-    impl Drop for Engine {
+    impl Drop for LegacyEngine {
         fn drop(&mut self) {
             if self
                 .child

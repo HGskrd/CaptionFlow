@@ -20,6 +20,7 @@ if [ "$CONFIGURATION" = release ]; then CARGO_ARGS+=(--release); PROFILE=release
 APP="$OUTPUT_DIR/CaptionFlow.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/worker"
 cp "gpui/target/$TARGET/$PROFILE/CaptionFlowGPUI" "$APP/Contents/MacOS/CaptionFlowGPUI"
+cp "gpui/target/$TARGET/$PROFILE/CaptionFlowWorker" "$APP/Contents/MacOS/CaptionFlowWorker"
 SDK="$(xcrun --show-sdk-path)"
 NATIVE_BUILD="$PWD/.build/gpui-native-$ARCH"
 mkdir -p "$NATIVE_BUILD"
@@ -58,7 +59,9 @@ if [ -n "${BUNDLED_PYTHON:-}" ]; then
 fi
 "$PYTHON" scripts/sign-app.py "$APP/Contents/Frameworks/libCaptionAudio.dylib"
 "$PYTHON" scripts/sign-app.py "$APP/Contents/Frameworks/libCaptionFlowEngine.dylib"
+"$PYTHON" scripts/sign-app.py "$APP/Contents/MacOS/CaptionFlowWorker"
 "$PYTHON" scripts/sign-app.py "$APP"
 codesign --verify --deep --strict "$APP"
 lipo "$APP/Contents/MacOS/CaptionFlowGPUI" -verify_arch "$ARCH"
+lipo "$APP/Contents/MacOS/CaptionFlowWorker" -verify_arch "$ARCH"
 printf '%s\n' "$APP"

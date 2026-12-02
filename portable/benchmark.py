@@ -101,7 +101,7 @@ def trial(config, fixture_path, duration, mode, cancelled=None, checkpoint=None)
             last_backlog[0] = event.get("backlog_seconds", 0)
         if event["type"] == "error":
             fault.append(event.get("message", "Worker error"))
-        if event["type"] not in ("status",):
+        if event["type"] not in ("status", "speech_activity"):
             events.append((timestamp, event))
     try:
         result["runtime"] = doctor(config)
@@ -162,7 +162,7 @@ def trial(config, fixture_path, duration, mode, cancelled=None, checkpoint=None)
                     tracker.feed(chunk)
                     if tracker.utterance != utterance:
                         boundaries[str(utterance)] = due
-                    session.send({"type": "audio", "pcm": base64.b64encode(chunk).decode()})
+                    session.send_audio(chunk)
                     if checkpoint and time.monotonic() - last_checkpoint >= 5:
                         checkpoint(snapshot())
                         last_checkpoint = time.monotonic()

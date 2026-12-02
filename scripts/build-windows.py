@@ -122,6 +122,11 @@ def build(output, offline_models=False):
             json.dumps({'consent': False, 'consent_version': 1}, indent=2) + '\n', encoding='utf-8'
         )
     shutil.copy2(ROOT / 'dist/CaptionFlowGPUI.exe', staging / 'CaptionFlowGPUI.exe')
+    for extra_name in ('CaptionFlowWorker.exe', 'CaptionFlowAudio.exe'):
+        for candidate in (ROOT / 'dist' / extra_name, ROOT / 'gpui/target/release' / extra_name):
+            if candidate.is_file():
+                shutil.copy2(candidate, staging / extra_name)
+                break
     # Setup will rebuild absolute configuration paths on the recipient's machine.
     launcher = [
         '@echo off', 'cd /d "%~dp0"',

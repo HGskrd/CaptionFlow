@@ -2,11 +2,14 @@
 mod canvas;
 mod captions;
 mod controls;
+mod document;
 mod engine;
 mod focus;
 mod history;
 mod history_view;
 mod paths;
+mod portable_engine;
+mod runtime_assets;
 mod updater;
 use engine::Engine;
 use gpui::{
@@ -136,6 +139,7 @@ struct CaptionFlow {
     picker_closed: Option<(String, Instant)>,
     quitting: bool,
     copied_until: Option<Instant>,
+    live_version: u64,
     history_version: u64,
     history_view: Option<history_view::HistoryView>,
     presentation: canvas::PresentationState,
@@ -143,6 +147,7 @@ struct CaptionFlow {
     update_status: updater::Status,
     installing_update: bool,
     offline_only: bool,
+    custom_language: Option<String>,
 }
 impl CaptionFlow {
     fn new(
@@ -170,6 +175,7 @@ impl CaptionFlow {
             picker_closed: None,
             quitting: false,
             copied_until: None,
+            live_version: document::LIVE.lock().unwrap().version,
             history_version: history::HISTORY.lock().unwrap().version,
             history_view: None,
             presentation: Default::default(),
@@ -177,6 +183,7 @@ impl CaptionFlow {
             update_status: Default::default(),
             installing_update: false,
             offline_only,
+            custom_language: None,
         }
     }
     fn start_polling(cx: &mut Context<Self>) {
@@ -191,6 +198,18 @@ impl CaptionFlow {
                             && this.state != state
                         {
                             this.state = state;
+                            cx.notify();
+                        }
+                        let clear_after = this.state["preferences"]["captionClearAfter"]
+                            .as_u64()
+                            .unwrap_or(0);
+                        let live_version = {
+                            let mut live = document::LIVE.lock().unwrap();
+                            live.clear_if_idle(clear_after);
+                            live.version
+                        };
+                        if this.live_version != live_version {
+                            this.live_version = live_version;
                             cx.notify();
                         }
                         let history_version = history::HISTORY.lock().unwrap().version;
@@ -280,6 +299,7 @@ impl CaptionFlow {
     }
     fn can_copy(&self) -> bool {
         history::HISTORY.lock().unwrap().has_text()
+            || document::LIVE.lock().unwrap().has_text()
             || self.state["original"]
                 .as_str()
                 .is_some_and(|text| !text.trim().is_empty())
@@ -297,26 +317,35 @@ impl CaptionFlow {
             return;
         }
         let transcript = history::HISTORY.lock().unwrap().current();
+        let live = document::LIVE.lock().unwrap();
         let preferences = &self.state["preferences"];
-        let mut lanes = Vec::new();
+        let mut lanes: Vec<String> = Vec::new();
         if preferences["displayMode"] != "Translation" {
-            lanes.push(match &transcript {
-                Some(transcript) => transcript.original.as_str(),
-                None => self.state["original"].as_str().unwrap_or(""),
-            });
+            let text = match &transcript {
+                Some(transcript) => transcript.original.clone(),
+                None => live.original.plain_text(document::PresentationMode::Transcript),
+            };
+            lanes.push(text);
         }
         if preferences["displayMode"] != "Original" {
             for language in preferences["targets"].as_array().into_iter().flatten() {
                 let language = language.as_str().unwrap_or("");
-                lanes.push(match &transcript {
+                let text = match &transcript {
                     Some(transcript) => transcript
                         .translations
                         .get(language)
-                        .map_or("", String::as_str),
-                    None => self.state["translations"][language].as_str().unwrap_or(""),
-                });
+                        .cloned()
+                        .unwrap_or_default(),
+                    None => live
+                        .translations
+                        .get(language)
+                        .map(|doc| doc.plain_text(document::PresentationMode::Transcript))
+                        .unwrap_or_default(),
+                };
+                lanes.push(text);
             }
         }
+        drop(live);
         lanes.retain(|lane| !lane.trim().is_empty());
         if lanes.is_empty() {
             return;
@@ -449,7 +478,50 @@ impl Render for CaptionFlow {
             .on_action(cx.listener(|this, _: &ShowLanguages, _, cx| this.show_tab(1, cx)))
             .on_action(cx.listener(|this, _: &ShowModels, _, cx| this.show_tab(2, cx)))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| this.update_app(cx)))
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.handle_escape(window, cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.custom_language.take().is_some() {
+                    cx.notify();
+                } else {
+                    this.handle_escape(window, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if let Some(buf) = this.custom_language.as_mut() {
+                    match event.keystroke.key.as_str() {
+                        "enter" => {
+                            let submitted = buf.trim().to_owned();
+                            this.custom_language = None;
+                            if !submitted.is_empty() && submitted.len() <= 80 {
+                                this.command(
+                                    json!({"type": "edit", "key": "language", "value": submitted}),
+                                    cx,
+                                );
+                            } else {
+                                cx.notify();
+                            }
+                        }
+                        "escape" => {
+                            this.custom_language = None;
+                            cx.notify();
+                        }
+                        "backspace" => {
+                            buf.pop();
+                            cx.notify();
+                        }
+                        _ => {
+                            if !event.keystroke.modifiers.control
+                                && !event.keystroke.modifiers.platform
+                                && let Some(ch) = &event.keystroke.key_char
+                                && !ch.chars().any(char::is_control)
+                                && buf.len() + ch.len() <= 80
+                            {
+                                buf.push_str(ch);
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+            }))
             .when(!fullscreen, |el| el.child(self.control_bar(p, cx)))
             .child(
                 div()

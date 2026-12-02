@@ -28,6 +28,11 @@ def stage_app(staging, offline_models, gpui_binary):
         raise ValueError("Build the GPUI executable on Linux first, or supply --gpui-binary")
     shutil.copy2(binary, staging / "CaptionFlowGPUI")
     (staging / "CaptionFlowGPUI").chmod(0o755)
+    for extra_name in ("CaptionFlowWorker", "CaptionFlowAudio"):
+        extra_binary = binary.with_name(extra_name)
+        if extra_binary.is_file() and is_elf(extra_binary):
+            shutil.copy2(extra_binary, staging / extra_name)
+            (staging / extra_name).chmod(0o755)
     audio_library = staging / "portable/caption_audio.so"
     subprocess.run([sys.executable, str(ROOT / "scripts/build-audio.py"),
                     "--output", str(audio_library)], check=True)

@@ -52,6 +52,7 @@ struct Preferences: Codable {
     static let qwen35TranslationModel = "mlx-community/Qwen3.5-0.8B-MLX-4bit"
     static let qwen35TwoBTranslationModel = "mlx-community/Qwen3.5-2B-MLX-4bit"
     static let hyMT2TranslationModel = "mlx-community/Hy-MT2-1.8B-4bit"
+    static let hyMT2GGUFTranslationModel = "tencent/Hy-MT2-1.8B-GGUF"
     var typeface = "System"
     var fontSize = 54.0
     var foreground = RGBA(0.96, 0.96, 0.94)
@@ -67,7 +68,7 @@ struct Preferences: Codable {
     var allowDownloads = true
     var pythonPath = Self.supportsMLX ? "/opt/homebrew/bin/python3.11" : "/usr/local/bin/python3.11"
     var effectiveSpeechModel: String { Self.supportsMLX ? speechModel : Self.nemotronSpeechModel }
-    var effectiveTranslationModel: String { Self.supportsMLX ? translationModel : "tencent/Hy-MT2-1.8B-GGUF" }
+    var effectiveTranslationModel: String { Self.supportsMLX ? translationModel : Self.hyMT2GGUFTranslationModel }
     var silenceThreshold = 0.008
     // Optional storage keeps preferences written by older builds decodable.
     var voxtralDualDelay: Bool?

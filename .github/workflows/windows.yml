@@ -63,9 +63,15 @@ jobs:
         if: inputs.gpui_run == ''
         shell: pwsh
         working-directory: gpui
+        env:
+          COHERE_OFFLINE: ${{ inputs.cohere_offline }}
         run: |
           rustup toolchain install 1.98.0 --profile minimal
-          cargo +1.98.0 test --locked
+          if ($env:COHERE_OFFLINE -eq 'true') {
+            cargo +1.98.0 test --release --locked
+          } else {
+            cargo +1.98.0 test --locked
+          }
           if ($LASTEXITCODE -ne 0) { throw 'GPUI tests failed' }
           cargo +1.98.0 build --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'GPUI build failed' }

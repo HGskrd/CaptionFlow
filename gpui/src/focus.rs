@@ -134,7 +134,12 @@ impl CaptionFlow {
                 WindowControlArea::Max,
                 p.line,
             ))
-            .child(button("window-close", "×", WindowControlArea::Close, rgb(0xb42731)))
+            .child(button(
+                "window-close",
+                "×",
+                WindowControlArea::Close,
+                rgb(0xb42731).into(),
+            ))
     }
 
     pub(super) fn control_bar(

@@ -1559,7 +1559,6 @@ fn run_capture_session(
         let bg_ready = Arc::clone(&ready_flag);
         let bg_error = Arc::clone(&worker_error);
         let bg_state = Arc::clone(&state);
-        let bg_cancel = Arc::clone(&cancelled);
 
         let out_thread = thread::spawn(move || {
             for line in BufReader::new(worker_out).lines().map_while(Result::ok) {
@@ -1569,10 +1568,6 @@ fn run_capture_session(
                 match ev.get("type").and_then(Value::as_str).unwrap_or("") {
                     "ready" => {
                         bg_ready.store(true, Ordering::SeqCst);
-                        let mut s = bg_state.lock().unwrap();
-                        s.activity = Activity::Listening;
-                        s.activity_started = Instant::now();
-                        s.dirty = true;
                     }
                     "source" | "translation" | "speaker" => {
                         if let Ok(live) = serde_json::from_value::<LiveEvent>(ev.clone()) {
@@ -1608,7 +1603,6 @@ fn run_capture_session(
                             .unwrap_or("Inference worker failed")
                             .to_owned();
                         *bg_error.lock().unwrap() = Some(msg);
-                        bg_cancel.store(true, Ordering::SeqCst);
                     }
                     _ => {}
                 }
@@ -1638,6 +1632,7 @@ fn run_capture_session(
             thread::sleep(Duration::from_millis(20));
         }
 
+        let mut audio_error = None;
         if !cancelled.load(Ordering::SeqCst) {
             let diag = data.join(format!(
                 "audio-{}.json",
@@ -1675,16 +1670,23 @@ fn run_capture_session(
                 .spawn()
                 .map_err(|e| format!("Could not start audio capture helper: {e}"))?;
             state.lock().unwrap().audio_pid = Some(audio.id());
-            {
-                let mut s = state.lock().unwrap();
-                s.notice = format!("Listening · {mode} · one transcription stream");
-                s.dirty = true;
-            }
             let mut audio_out = audio.stdout.take().ok_or("audio stdout")?;
             let mut frame = vec![0u8; 1600 * 4];
+            let mut first_frame = true;
+            let mut audio_ended = false;
             while !cancelled.load(Ordering::SeqCst) {
                 match audio_out.read_exact(&mut frame) {
                     Ok(()) => {
+                        if first_frame {
+                            let mut s = state.lock().unwrap();
+                            if !cancelled.load(Ordering::SeqCst) {
+                                s.activity = Activity::Listening;
+                                s.activity_started = Instant::now();
+                                s.notice = format!("Listening · {mode} · one transcription stream");
+                                s.dirty = true;
+                            }
+                            first_frame = false;
+                        }
                         if native {
                             let mut hdr = [0u8; 5];
                             hdr[0] = 0;
@@ -1707,12 +1709,37 @@ fn run_capture_session(
                             }
                         }
                     }
-                    Err(_) => break,
+                    Err(error) => {
+                        audio_ended = error.kind() == std::io::ErrorKind::UnexpectedEof;
+                        if !audio_ended {
+                            audio_error = Some(format!("Could not read audio capture: {error}"));
+                        }
+                        break;
+                    }
                 }
             }
-            let _ = audio.kill();
-            let _ = audio.wait();
+            if !audio_ended || cancelled.load(Ordering::SeqCst) {
+                let _ = audio.kill();
+            }
+            let status = audio.wait();
             state.lock().unwrap().audio_pid = None;
+            if audio_ended && !cancelled.load(Ordering::SeqCst) {
+                match status {
+                    Ok(status) if status.success() && first_frame => {
+                        audio_error = Some("Audio capture ended before receiving audio.".to_owned());
+                    }
+                    Ok(status) if !status.success() => {
+                        let detail = fs::read_to_string(&diag)
+                            .ok()
+                            .and_then(|report| serde_json::from_str::<Value>(&report).ok())
+                            .and_then(|report| report["failure_code"].as_str().map(str::to_owned))
+                            .unwrap_or_else(|| status.to_string());
+                        audio_error = Some(format!("Audio capture failed ({mode}): {detail}"));
+                    }
+                    Err(error) => audio_error = Some(format!("Could not wait for audio capture: {error}")),
+                    _ => {}
+                }
+            }
         }
 
         let _ = worker_in.write_all(b"{\"type\":\"stop\"}\n");
@@ -1734,6 +1761,9 @@ fn run_capture_session(
         if let Some(err) = worker_error.lock().unwrap().clone() {
             return Err(err);
         }
+        if let Some(error) = audio_error {
+            return Err(error);
+        }
         Ok(())
     })();
 
@@ -1752,6 +1782,7 @@ fn run_capture_session(
             };
         }
         Err(err) if !cancelled.load(Ordering::SeqCst) => {
+            s.log(&err);
             s.error = err;
             s.notice = "Failed".into();
         }

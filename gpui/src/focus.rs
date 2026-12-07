@@ -100,7 +100,49 @@ impl CaptionFlow {
             .child(label.into())
     }
 
-    pub(super) fn control_bar(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    #[cfg(target_os = "windows")]
+    fn window_buttons(maximized: bool, p: Palette) -> Div {
+        use gpui::WindowControlArea;
+
+        let button = |id: &'static str, glyph: &'static str, area: WindowControlArea, hover| {
+            div()
+                .id(id)
+                .w(px(42.))
+                .h(px(38.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(17.))
+                .hover(move |style| {
+                    let style = style.bg(hover);
+                    if area == WindowControlArea::Close {
+                        style.text_color(white())
+                    } else {
+                        style
+                    }
+                })
+                .window_control_area(area)
+                .child(glyph)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .child(button("window-minimize", "−", WindowControlArea::Min, p.line))
+            .child(button(
+                "window-maximize",
+                if maximized { "❐" } else { "□" },
+                WindowControlArea::Max,
+                p.line,
+            ))
+            .child(button("window-close", "×", WindowControlArea::Close, rgb(0xb42731)))
+    }
+
+    pub(super) fn control_bar(
+        &self,
+        p: Palette,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let active = self.flag("active");
         let setting_up = self.flag("installing");
         let locked = self.flag("stopping") || setting_up;
@@ -194,32 +236,41 @@ impl CaptionFlow {
             .text_color(p.muted)
             .child(self.status_text());
         if !self.fullscreen {
-            return div()
+            let status_slot = div().flex_1().min_w_0();
+            #[cfg(target_os = "windows")]
+            let status_slot = status_slot
+                .h_full()
+                .flex()
+                .items_center()
+                .window_control_area(gpui::WindowControlArea::Drag);
+            let toolbar = div()
                 .id("toolbar")
                 .h(px(TOOLBAR))
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap_3()
-                .pl(px(88.))
+                .pl(px(if cfg!(target_os = "windows") { 12. } else { 88. }))
                 .pr(px(12.))
                 .bg(p.background)
                 .border_b_1()
                 .border_color(p.line)
                 .text_color(p.text)
                 .text_size(px(13.))
-                // Behaves like a title bar: drag to move, double-click to zoom
-                // (or whatever the system double-click setting says).
-                .on_mouse_down(MouseButton::Left, |event, window, _| {
-                    if event.click_count >= 2 {
-                        window.titlebar_double_click();
-                    } else {
-                        window.start_window_move();
-                    }
-                })
                 .child(listen.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
-                .child(div().flex_1().min_w_0().child(status))
+                .child(status_slot.child(status))
                 .child(buttons.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()));
+            #[cfg(target_os = "windows")]
+            let toolbar = toolbar.child(Self::window_buttons(_window.is_maximized(), p));
+            #[cfg(not(target_os = "windows"))]
+            let toolbar = toolbar.on_mouse_down(MouseButton::Left, |event, window, _| {
+                if event.click_count >= 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            });
+            return toolbar;
         }
         div()
             .id("control-bar")

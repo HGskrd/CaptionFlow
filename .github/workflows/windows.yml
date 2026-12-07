@@ -250,6 +250,21 @@ jobs:
             choco install nsis --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          $gcc = Get-Command gcc.exe -ErrorAction SilentlyContinue
+          if ($gcc -and (& $gcc.Source -dumpmachine) -eq 'x86_64-w64-mingw32') {
+            $env:WINDOWS_CC = $gcc.Source
+          } else {
+            $candidates = @('C:\msys64\mingw64\bin\gcc.exe', 'C:\mingw64\bin\gcc.exe')
+            $env:WINDOWS_CC = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $env:WINDOWS_CC) {
+              choco install mingw --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $env:WINDOWS_CC = (Get-ChildItem "$env:ChocolateyInstall\lib\mingw\tools" -Filter gcc.exe -Recurse |
+                Where-Object { $_.FullName -match '\\mingw64\\bin\\gcc\.exe$' } | Select-Object -First 1).FullName
+            }
+          }
+          if (-not $env:WINDOWS_CC) { throw 'Windows x64 GCC is unavailable' }
+          "WINDOWS_CC=$env:WINDOWS_CC" >> $env:GITHUB_ENV
           python scripts/build-windows-cohere.py
       - uses: ./.github/actions/sign-windows
         with:

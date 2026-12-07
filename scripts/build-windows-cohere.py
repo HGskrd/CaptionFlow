@@ -33,6 +33,12 @@ def stage(payload, binaries, cache):
     resources = payload / "portable/resources"
     resources.mkdir(parents=True)
     shutil.copy2(ROOT / "portable/resources/CaptionFlow.ico", resources)
+    compiler = os.environ.get("WINDOWS_CC", "gcc" if os.name == "nt" else "x86_64-w64-mingw32-gcc")
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts/build-audio.py"), "--cc", compiler,
+         "--output", str(payload / "portable/caption_audio.dll")],
+        check=True,
+    )
     data = payload / "portable/data"
     model = download(
         f"https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/{MODEL_REVISION}/{MODEL}",

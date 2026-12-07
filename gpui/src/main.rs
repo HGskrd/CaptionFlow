@@ -522,7 +522,7 @@ impl Render for CaptionFlow {
                     }
                 }
             }))
-            .when(!fullscreen, |el| el.child(self.control_bar(p, cx)))
+            .when(!fullscreen, |el| el.child(self.control_bar(p, window, cx)))
             .child(
                 div()
                     .flex_1()
@@ -541,7 +541,7 @@ impl Render for CaptionFlow {
                         .right_0()
                         .flex()
                         .justify_center()
-                        .child(self.control_bar(p, cx)),
+                        .child(self.control_bar(p, window, cx)),
                 )
             })
     }

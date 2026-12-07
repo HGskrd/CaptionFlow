@@ -4,6 +4,9 @@ Unicode true
 !ifndef PAYLOAD
   !error "Define PAYLOAD as the extracted CaptionFlow directory"
 !endif
+!ifndef PAYLOAD_GLOB
+  !define PAYLOAD_GLOB "${PAYLOAD}/*"
+!endif
 !ifndef OUTPUT
   !define OUTPUT "CaptionFlow-Setup.exe"
 !endif
@@ -53,7 +56,7 @@ FunctionEnd
 
 Section "${PRODUCT}"
   SetOutPath "$INSTDIR"
-  File /r "${PAYLOAD}/*"
+  File /r "${PAYLOAD_GLOB}"
   CreateDirectory "$SMPROGRAMS\${PRODUCT}"
   CreateShortCut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\CaptionFlowGPUI.exe" "" "$INSTDIR\portable\resources\CaptionFlow.ico"
   WriteRegStr HKCU "Software\${PRODUCT}" "InstallDir" "$INSTDIR"

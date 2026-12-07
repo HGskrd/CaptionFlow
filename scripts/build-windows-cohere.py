@@ -112,7 +112,8 @@ def main():
         output = args.output.resolve() / INSTALLER
         subprocess.run(
             [nsis, f"{define}COHERE_OFFLINE", f"{define}VERSION={version}",
-             f"{define}PAYLOAD={payload}", f"{define}OUTPUT={output}", str(ROOT / "packaging/windows.nsi")],
+             f"{define}PAYLOAD={payload}", f"{define}PAYLOAD_GLOB={payload / '*'}",
+             f"{define}OUTPUT={output}", str(ROOT / "packaging/windows.nsi")],
             check=True,
         )
 

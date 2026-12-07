@@ -14,6 +14,11 @@ on:
         description: Reuse a GPUI-Windows artifact from a prior run with identical GPUI sources (optional)
         required: false
         type: string
+      cohere_offline:
+        description: Build the self-contained Cohere-only Windows installer
+        required: false
+        default: false
+        type: boolean
       offline_models:
         description: Also assemble the self-contained offline portable ZIP with bundled models
         required: false
@@ -93,7 +98,7 @@ jobs:
             gpui/target/release/CaptionFlowWorker.exe
             gpui/target/release/CaptionFlowAudio.exe
   build:
-    if: inputs.diagnose_run == '' && inputs.package_run == ''
+    if: inputs.cohere_offline != true && inputs.diagnose_run == '' && inputs.package_run == ''
     needs: gpui
     runs-on: ubuntu-24.04
     steps:
@@ -136,7 +141,7 @@ jobs:
           name: CaptionFlow-Windows-Offline
           path: dist/CaptionFlow-Windows-x64-Offline.zip
   test:
-    if: always() && inputs.diagnose_run == '' && (inputs.package_run != '' || needs.build.result == 'success')
+    if: always() && inputs.cohere_offline != true && inputs.diagnose_run == '' && (inputs.package_run != '' || needs.build.result == 'success')
     timeout-minutes: 15
     needs: build
     runs-on: windows-latest
@@ -221,8 +226,51 @@ jobs:
           path: |
             dist/phonon-offline.json
             dist/installer-test-report.json
+  cohere-offline:
+    if: inputs.cohere_offline == true
+    needs: gpui
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: GPUI-Windows
+          path: gpui/target/release
+      - name: Build the self-contained installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe') -and -not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python scripts/build-windows-cohere.py
+      - uses: ./.github/actions/sign-windows
+        with:
+          files: ${{ github.workspace }}\dist\windows-cohere-offline\CaptionFlow-Setup-Cohere-Offline-x64.exe
+          enabled: ${{ vars.WINDOWS_SIGNING_ENABLED }}
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          account: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          profile: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+      - name: Verify installed offline transcription
+        run: python scripts/test-windows-cohere.py dist/windows-cohere-offline/CaptionFlow-Setup-Cohere-Offline-x64.exe dist/windows-cohere-offline/acceptance.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: CaptionFlow-Windows-Cohere-Offline-x64
+          path: dist/windows-cohere-offline/
+          compression-level: 0
+          if-no-files-found: error
   mac:
-    if: inputs.diagnose_run == '' && inputs.package_run == ''
+    if: inputs.cohere_offline != true && inputs.diagnose_run == '' && inputs.package_run == ''
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7.0.1

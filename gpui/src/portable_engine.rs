@@ -121,6 +121,7 @@ struct EngineState {
     root: PathBuf,
     data: PathBuf,
     offline_only: bool,
+    cohere_only: bool,
     online: bool,
     explicit_backend: bool,
     languages: Vec<String>,
@@ -211,6 +212,13 @@ impl EngineState {
         let Ok(Value::Object(cfg)) = serde_json::from_str::<Value>(&raw) else {
             return false;
         };
+        if self.cohere_only
+            && (cfg.get("speech_backend").and_then(Value::as_str) != Some(runtime_assets::COHERE_IDENTITY)
+                || cfg.get("speech_model").and_then(Value::as_str).is_none()
+                || cfg.get("native_sdk").and_then(Value::as_str).is_none())
+        {
+            return false;
+        }
         if let Some(cache) = cfg.get("cache_dir").and_then(Value::as_str) {
             let expected = self.data.join("models");
             let actual_canon = Path::new(cache)
@@ -305,6 +313,9 @@ impl EngineState {
                 "preview": self.previewed,
                 "original_characters": original_chars,
                 "shutdown_received": true,
+                "offline_only": self.offline_only,
+                "speech": self.speech,
+                "target_count": self.targets.len(),
             });
             let _ = fs::write(path, evidence.to_string());
         }
@@ -318,10 +329,10 @@ impl EngineState {
         if running && matches!(self.activity, Activity::Loading | Activity::Setup) {
             phase = format!("{phase} · {elapsed}s elapsed");
         } else if running && self.activity == Activity::Listening && self.backlog > 2.0 {
-            phase = format!(
-                "Catching up · {:.1}s behind · select translation Off or a faster model if this grows",
-                self.backlog
-            );
+            phase = format!("Catching up · {:.1}s behind", self.backlog);
+            if !self.cohere_only {
+                phase.push_str(" · select translation Off or a faster model if this grows");
+            }
         } else if running
             && self.activity == Activity::Listening
             && self
@@ -359,7 +370,7 @@ impl EngineState {
             ("Phrase blocks", "Phrase blocks"),
             ("Transcript", "Transcript"),
         ];
-        let style = vec![
+        let mut style = vec![
             section(
                 "Appearance",
                 vec![
@@ -501,7 +512,7 @@ impl EngineState {
         } else {
             "Auto"
         };
-        let language = vec![
+        let mut language = vec![
             section(
                 "Listening",
                 vec![
@@ -654,6 +665,17 @@ impl EngineState {
             running || self.diarization_model.is_empty(),
         ));
 
+        if self.cohere_only {
+            if let Some(fields) = style[1]["fields"].as_array_mut() {
+                fields.retain(|field| field["key"] != "translationPresentation");
+            }
+            language.truncate(1);
+            model_fields.retain(|field| matches!(field["key"].as_str(), Some("installed" | "install")));
+            model_fields.insert(
+                0,
+                field("speech", "Speech", json!("Cohere Transcribe 2 Nano"), vec![], "status", false),
+            );
+        }
         let models = vec![section("Models", model_fields)];
 
         let preferences = json!({
@@ -836,6 +858,7 @@ impl PortableEngine {
             .append(true)
             .open(data.join("CaptionFlow-engine.log"))?;
 
+        let cohere_only = paths::is_cohere_only(Some(&source_root));
         let offline_only = paths::is_offline_only(Some(&source_root))
             || fs::read_to_string(data.join("offline-only.json"))
                 .ok()
@@ -900,7 +923,7 @@ impl PortableEngine {
         let source_language = saved_extra
             .get("source")
             .and_then(Value::as_str)
-            .unwrap_or("French")
+            .unwrap_or(if cohere_only { "Auto" } else { "French" })
             .to_owned();
         let display_mode = saved_extra
             .get("displayMode")
@@ -975,16 +998,17 @@ impl PortableEngine {
             root: source_root,
             data,
             offline_only,
+            cohere_only,
             online: consent_online,
             explicit_backend,
             languages,
-            backend,
-            speech,
+            backend: if cohere_only { "CPU".into() } else { backend },
+            speech: if cohere_only { runtime_assets::COHERE_IDENTITY.into() } else { speech },
             input,
             source_language,
-            display_mode,
-            targets,
-            diarization_model,
+            display_mode: if cohere_only { "Original".into() } else { display_mode },
+            targets: if cohere_only { vec![] } else { targets },
+            diarization_model: if cohere_only { String::new() } else { diarization_model },
             typeface,
             font_size,
             foreground,
@@ -1029,13 +1053,15 @@ impl PortableEngine {
     fn prepare_local_models(&self) {
         let launch = {
             let mut s = self.state.lock().unwrap();
-            if s.quitting || s.is_running() || s.config_is_current(None, None) || s.speech != "nemotron" {
+            if s.quitting || s.is_running() || s.config_is_current(None, None)
+                || (!s.cohere_only && s.speech != "nemotron")
+            {
                 return;
             }
             let backend = s.backend.to_lowercase();
-            let allow_fallback = !s.explicit_backend && backend != "cpu";
+            let allow_fallback = !s.cohere_only && !s.explicit_backend && backend != "cpu";
             let roots = s.search_roots();
-            let has_primary = runtime_assets::has_local_nemotron_assets(&roots, &backend, true);
+            let has_primary = s.cohere_only || runtime_assets::has_local_nemotron_assets(&roots, &backend, true);
             let has_cpu = allow_fallback && runtime_assets::has_local_nemotron_assets(&roots, "cpu", true);
             if !has_primary && !has_cpu {
                 return;
@@ -1152,6 +1178,9 @@ impl PortableEngine {
                     if s.speech == "nemotron" {
                         cfg["diarization_model"] = json!(s.diarization_model);
                     }
+                    if s.cohere_only {
+                        cfg["allow_downloads"] = json!(false);
+                    }
                     s.cancelled = Arc::new(AtomicBool::new(false));
                     s.activity = Activity::Loading;
                     s.activity_started = Instant::now();
@@ -1258,7 +1287,7 @@ impl PortableEngine {
                     }
                     s.dirty = true;
                 }
-                "enableDiarization" if !running => {
+                "enableDiarization" if !running && !s.cohere_only => {
                     if s.offline_only && !s.has_local_diarization() {
                         s.notice =
                             "Choose a local speaker detection model file (.gguf) for offline use."
@@ -1269,12 +1298,12 @@ impl PortableEngine {
                     }
                     s.dirty = true;
                 }
-                "clearDiarization" if !running => {
+                "clearDiarization" if !running && !s.cohere_only => {
                     s.diarization_model.clear();
                     s.save_preferences();
                     s.dirty = true;
                 }
-                "edit" if !running => {
+                "edit" if !running && !s.cohere_only => {
                     let key = value.get("key").and_then(Value::as_str).unwrap_or("");
                     if let Some(val) = value
                         .get("value")
@@ -1298,13 +1327,13 @@ impl PortableEngine {
                     let key = value.get("key").and_then(Value::as_str).unwrap_or("");
                     let item = &value["value"];
                     match key {
-                        "backend" if !running => {
+                        "backend" if !running && !s.cohere_only => {
                             if let Some(v) = item.as_str() {
                                 s.backend = v.to_owned();
                                 s.explicit_backend = true;
                             }
                         }
-                        "speech" if !running => {
+                        "speech" if !running && !s.cohere_only => {
                             if let Some(v) = item.as_str() {
                                 s.speech = v.to_owned();
                             }
@@ -1319,7 +1348,7 @@ impl PortableEngine {
                                 s.source_language = v.to_owned();
                             }
                         }
-                        "targets" if !running => {
+                        "targets" if !running && !s.cohere_only => {
                             if let Some(arr) = item.as_array() {
                                 let mut seen = HashSet::new();
                                 let mut next = Vec::new();
@@ -1340,7 +1369,7 @@ impl PortableEngine {
                                 s.original_style = v.to_owned();
                             }
                         }
-                        "translationPresentation" => {
+                        "translationPresentation" if !s.cohere_only => {
                             if let Some(v) = item.as_str() {
                                 s.translation_style = v.to_owned();
                             }
@@ -1374,7 +1403,7 @@ impl PortableEngine {
                                 s.typeface = v.to_owned();
                             }
                         }
-                        "displayMode" => {
+                        "displayMode" if !s.cohere_only => {
                             if let Some(v) = item.as_str()
                                 && matches!(v, "Original" | "Translation" | "Both")
                             {
@@ -1747,10 +1776,17 @@ fn run_setup_job(
     auto: bool,
 ) {
     let cohere = speech == runtime_assets::COHERE_IDENTITY;
+    let cohere_only = state.lock().unwrap().cohere_only;
     let result: Result<Option<String>, String> = if speech == "nemotron" || cohere {
         // Pure-Rust native runtime & model verification/installation (zero Python).
         (|| {
-            runtime_assets::seed_bundled_data(&root, &data);
+            let bundled_data = root.join("portable/data");
+            let asset_root = if cohere_only {
+                bundled_data.as_path()
+            } else {
+                runtime_assets::seed_bundled_data(&root, &data);
+                data.as_path()
+            };
             let progress_state = Arc::clone(&state);
             let progress = move |msg: &str| {
                 let mut s = progress_state.lock().unwrap();
@@ -1760,15 +1796,16 @@ fn run_setup_job(
             let run_for = |candidate: &str| -> Result<(), String> {
                 let cfg = if cohere {
                     let mut cfg = runtime_assets::install_cohere(
-                        &data, candidate, allow_network, &cancelled, &progress,
+                        asset_root, candidate, allow_network && !cohere_only, &cancelled, &progress,
                     )?;
+                    cfg["cache_dir"] = json!(data.join("models"));
                     let worker =
                         find_native_worker(&root).ok_or("Missing native CaptionFlow worker.")?;
                     let library = cfg["native_sdk"]
                         .as_str()
                         .ok_or("Missing Cohere runtime library.")?;
                     #[cfg(windows)]
-                    if let Some(directory) = Path::new(library).parent() {
+                    if !cohere_only && let Some(directory) = Path::new(library).parent() {
                         runtime_assets::seed_windows_crt(&root.join("python"), directory);
                     }
                     progress("Checking Cohere compute backend…");
@@ -1783,15 +1820,17 @@ fn run_setup_job(
                             String::from_utf8_lossy(&probe.stderr).trim()
                         ));
                     }
-                    let (model, server) = runtime_assets::install_translation(
-                        &data, candidate, None, allow_network, &cancelled, &progress,
-                    )?;
-                    #[cfg(windows)]
-                    if let Some(directory) = server.parent() {
-                        runtime_assets::seed_windows_crt(&root.join("python"), directory);
+                    if !cohere_only {
+                        let (model, server) = runtime_assets::install_translation(
+                            &data, candidate, None, allow_network, &cancelled, &progress,
+                        )?;
+                        #[cfg(windows)]
+                        if let Some(directory) = server.parent() {
+                            runtime_assets::seed_windows_crt(&root.join("python"), directory);
+                        }
+                        cfg["translation_model"] = json!(model);
+                        cfg["llama_server"] = json!(server);
                     }
-                    cfg["translation_model"] = json!(model);
-                    cfg["llama_server"] = json!(server);
                     cfg
                 } else {
                     let cfg = runtime_assets::install_nemotron(
@@ -1952,6 +1991,35 @@ mod tests {
         assert_eq!(written["shutdown_received"], true);
         assert!(written["original_characters"].as_u64().unwrap() > 10);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cohere_edition_ignores_saved_translation_and_download_settings() {
+        let _guard = LIVE_TEST_LOCK.lock().unwrap();
+        let root = temp_dir("cohere-offline");
+        let bundled = root.join("portable/data");
+        fs::create_dir_all(&bundled).unwrap();
+        fs::write(bundled.join("offline-only.json"), r#"{"offline_only":true,"cohere_only":true}"#).unwrap();
+        let data = root.join("user");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(
+            data.join("gpui-preferences.json"),
+            r#"{"speech":"nemotron","backend":"Vulkan","displayMode":"Both","targets":["French"]}"#,
+        ).unwrap();
+        let engine = PortableEngine::load_with_data(&root, data.clone(), Some(root.join("smoke.json"))).unwrap();
+        engine.command(json!({"type":"set","key":"targets","value":["German"]}));
+        engine.command(json!({"type":"set","key":"displayMode","value":"Both"}));
+        engine.command(json!({"type":"privacy"}));
+        let snapshot = engine.poll().unwrap();
+        assert_eq!(snapshot["offlineOnly"], true);
+        assert_eq!(snapshot["online"], false);
+        assert_eq!(snapshot["preferences"]["speech"], runtime_assets::COHERE_IDENTITY);
+        assert_eq!(snapshot["preferences"]["backend"], "CPU");
+        assert_eq!(snapshot["preferences"]["displayMode"], "Original");
+        assert_eq!(snapshot["preferences"]["targets"], json!([]));
+        assert_eq!(snapshot["sections"][1].as_array().unwrap().len(), 1);
+        assert!(!snapshot["sections"].to_string().contains("translationPresentation"));
         let _ = fs::remove_dir_all(&root);
     }
 

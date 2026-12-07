@@ -36,3 +36,17 @@ path before publishing the normal installer.
 Acceptance covers identical installed files, both GPUI previews, bundled code
 imports and native archive hashes, offline Phonon inference, checksum rejection,
 uninstall cleanup and preservation of user data.
+
+
+## Cohere Offline for Windows x64
+
+The standalone `CaptionFlow-Setup-Cohere-Offline-x64.exe` installer contains
+Cohere Transcribe 2 Nano, its CPU runtime, and native audio capture. Run Setup
+as a normal Windows user and open **CaptionFlow Cohere Offline** from Start.
+The first launch verifies the bundled model locally. This edition provides
+transcription in 14 languages. Translation and online features are disabled,
+and the app keeps its settings and transcript history separate from CaptionFlow.
+
+Build it by running **Windows installer** with **cohere_offline** enabled.
+The `CaptionFlow-Windows-Cohere-Offline-x64` artifact contains the installer
+and the Windows acceptance results.

@@ -97,7 +97,9 @@ mod portable {
 
     impl Engine {
         pub fn load(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-            if std::env::var("CAPTIONFLOW_LEGACY_PY_ENGINE").ok().as_deref() == Some("1") {
+            if !crate::paths::is_cohere_only(Some(root))
+                && std::env::var("CAPTIONFLOW_LEGACY_PY_ENGINE").ok().as_deref() == Some("1")
+            {
                 Ok(Self::Legacy(LegacyEngine::load(root)?))
             } else {
                 Ok(Self::Native(PortableEngine::load(root)?))

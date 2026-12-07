@@ -29,7 +29,11 @@ fn resolve_data_directory(
             local_appdata
                 .filter(|value| !value.as_os_str().is_empty())
                 .or(home)?
-                .join("CaptionFlow"),
+                .join(if is_cohere_only(app_root) {
+                    "CaptionFlow Cohere Offline"
+                } else {
+                    "CaptionFlow"
+                }),
         );
     }
     Some(
@@ -58,26 +62,27 @@ pub(crate) fn data_directory() -> Option<PathBuf> {
     data_directory_for(executable.as_deref().and_then(Path::parent))
 }
 
-fn marker_enabled(path: &Path) -> bool {
+fn marker_enabled(path: &Path, key: &str) -> bool {
     fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| value["offline_only"].as_bool())
+        .and_then(|value| value[key].as_bool())
         .unwrap_or(false)
 }
 
+fn bundled_marker(app_root: Option<&Path>, key: &str) -> bool {
+    app_root.is_some_and(|root| marker_enabled(&root.join("portable/data/offline-only.json"), key))
+}
+
+pub(crate) fn is_cohere_only(app_root: Option<&Path>) -> bool {
+    bundled_marker(app_root, "cohere_only")
+}
+
 pub(crate) fn is_offline_only(app_root: Option<&Path>) -> bool {
-    if let Some(data_dir) = data_directory_for(app_root)
-        && marker_enabled(&data_dir.join("offline-only.json"))
-    {
-        return true;
-    }
-    if let Some(root) = app_root
-        && marker_enabled(&root.join("portable").join("data").join("offline-only.json"))
-    {
-        return true;
-    }
-    false
+    is_cohere_only(app_root)
+        || bundled_marker(app_root, "offline_only")
+        || data_directory_for(app_root)
+            .is_some_and(|dir| marker_enabled(&dir.join("offline-only.json"), "offline_only"))
 }
 
 #[cfg(test)]

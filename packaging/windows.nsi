@@ -12,15 +12,20 @@ Unicode true
 !endif
 !define MUI_ICON "../portable/resources/CaptionFlow.ico"
 !define MUI_UNICON "../portable/resources/CaptionFlow.ico"
-Name "CaptionFlow"
+!ifdef COHERE_OFFLINE
+  !define PRODUCT "CaptionFlow Cohere Offline"
+!else
+  !define PRODUCT "CaptionFlow"
+!endif
+Name "${PRODUCT}"
 OutFile "${OUTPUT}"
-InstallDir "$LOCALAPPDATA\Programs\CaptionFlow"
-InstallDirRegKey HKCU "Software\CaptionFlow" "InstallDir"
+InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
+InstallDirRegKey HKCU "Software\${PRODUCT}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "CaptionFlow"
-VIAddVersionKey "FileDescription" "CaptionFlow Installer"
+VIAddVersionKey "ProductName" "${PRODUCT}"
+VIAddVersionKey "FileDescription" "${PRODUCT} Installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "CaptionFlow contributors"
@@ -28,7 +33,7 @@ VIAddVersionKey "LegalCopyright" "CaptionFlow contributors"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION "LaunchApp"
-!define MUI_FINISHPAGE_RUN_TEXT "Open CaptionFlow"
+!define MUI_FINISHPAGE_RUN_TEXT "Open ${PRODUCT}"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -46,27 +51,27 @@ Function LaunchApp
   Exec '"$INSTDIR\CaptionFlowGPUI.exe"'
 FunctionEnd
 
-Section "CaptionFlow"
+Section "${PRODUCT}"
   SetOutPath "$INSTDIR"
   File /r "${PAYLOAD}/*"
-  CreateDirectory "$SMPROGRAMS\CaptionFlow"
-  CreateShortCut "$SMPROGRAMS\CaptionFlow\CaptionFlow.lnk" "$INSTDIR\CaptionFlowGPUI.exe" "" "$INSTDIR\portable\resources\CaptionFlow.ico"
-  WriteRegStr HKCU "Software\CaptionFlow" "InstallDir" "$INSTDIR"
+  CreateDirectory "$SMPROGRAMS\${PRODUCT}"
+  CreateShortCut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\CaptionFlowGPUI.exe" "" "$INSTDIR\portable\resources\CaptionFlow.ico"
+  WriteRegStr HKCU "Software\${PRODUCT}" "InstallDir" "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow" "DisplayName" "CaptionFlow"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow" "DisplayIcon" "$INSTDIR\portable\resources\CaptionFlow.ico"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow" "Publisher" "HGskrd"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow" "URLInfoAbout" "https://github.com/HGskrd/CaptionFlow"
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow" "NoModify" 1
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow" "NoRepair" 1
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" "DisplayName" "${PRODUCT}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" "DisplayIcon" "$INSTDIR\portable\resources\CaptionFlow.ico"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" "Publisher" "HGskrd"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" "URLInfoAbout" "https://github.com/HGskrd/CaptionFlow"
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" "NoModify" 1
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" "NoRepair" 1
 SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  Delete "$SMPROGRAMS\CaptionFlow\CaptionFlow.lnk"
-  RMDir "$SMPROGRAMS\CaptionFlow"
+  Delete "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk"
+  RMDir "$SMPROGRAMS\${PRODUCT}"
   RMDir /r "$INSTDIR\python"
   RMDir /r "$INSTDIR\portable"
   RMDir /r "$INSTDIR\Sources"
@@ -80,7 +85,7 @@ Section "Uninstall"
   Delete "$INSTDIR\dependency-sha256.json"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  DeleteRegKey HKCU "Software\CaptionFlow"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptionFlow"
+  DeleteRegKey HKCU "Software\${PRODUCT}"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
   ; Keep user models, preferences and benchmark history in LOCALAPPDATA\CaptionFlow.
 SectionEnd

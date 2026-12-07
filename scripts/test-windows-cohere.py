@@ -73,9 +73,11 @@ def verify_listening_ui(app, data, scratch):
     user32.GetDpiForWindow.argtypes = [wintypes.HWND]
     user32.GetDpiForWindow.restype = wintypes.UINT
     user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsZoomed.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
 
@@ -101,35 +103,36 @@ def verify_listening_ui(app, data, scratch):
         try:
             handle = wait_until(find_visible_window, "CaptionFlow window did not appear")
             dpi = user32.GetDpiForWindow(handle) / 96
-            client = wintypes.RECT()
-            assert user32.GetClientRect(handle, ctypes.byref(client))
             y = round(28 * dpi)
 
-            # GPUI tracks pointer position separately from the native hit-test message.
-            # Check all three visible window controls after the toolbar has been drawn.
-            for index, expected in enumerate((20, 9, 8)):
-                x = client.right - round((12 + 21 + 42 * index) * dpi)
-                screen = wintypes.POINT(x, y)
-                assert user32.ClientToScreen(handle, ctypes.byref(screen))
-                hit_position = position(screen.x, screen.y)
-
-                def hit():
-                    user32.SendMessageW(handle, 0x0200, 0, position(x, y))  # WM_MOUSEMOVE
-                    return user32.SendMessageW(handle, 0x0084, 0, hit_position) == expected
-
-                wait_until(hit, f"Window control hit test failed for {expected}", seconds=5)
-                if expected == 20:
-                    close_coordinates = (x, hit_position)
-
-            def listen_click():
-                point = position(round(48 * dpi), y)
+            def click(x):
+                point = position(x, y)
                 user32.SendMessageW(handle, 0x0200, 0, point)  # WM_MOUSEMOVE
                 user32.SendMessageW(handle, 0x0201, 1, point)  # WM_LBUTTONDOWN
                 user32.SendMessageW(handle, 0x0202, 0, point)  # WM_LBUTTONUP
 
-            listen_click()
+            def click_window_button(index):
+                client = wintypes.RECT()
+                assert user32.GetClientRect(handle, ctypes.byref(client))
+                click(client.right - round((12 + 21 + 42 * index) * dpi))
+
+            # Let the first frame and its input hitboxes reach the window.
+            time.sleep(0.5)
+            click_window_button(1)
+            wait_until(lambda: user32.IsZoomed(handle), "Maximize did not work", seconds=5)
+            time.sleep(0.3)
+            click_window_button(1)
+            wait_until(lambda: not user32.IsZoomed(handle), "Restore did not work", seconds=5)
+            time.sleep(0.3)
+            click_window_button(2)
+            wait_until(lambda: user32.IsIconic(handle), "Minimize did not work", seconds=5)
+            user32.ShowWindowAsync(handle, 9)  # SW_RESTORE
+            wait_until(lambda: not user32.IsIconic(handle), "Window did not restore", seconds=5)
+            time.sleep(0.3)
+
+            click(round(48 * dpi))
             wait_until(done.exists, "Start listening did not keep the audio helper running", seconds=45)
-            listen_click()
+            click(round(48 * dpi))
             transcript = wait_until(
                 lambda: next((data / "transcripts").glob("*.jsonl"), None),
                 "Stopping the live session did not save its transcript",
@@ -138,11 +141,7 @@ def verify_listening_ui(app, data, scratch):
             text = result["original"].lower()
             assert "le train part" in text and "leurs billets" in text and not result["translations"], result
 
-            # Send the non-client click to the real Close control and let GPUI finish shutdown.
-            close_x, close_point = close_coordinates
-            user32.SendMessageW(handle, 0x0200, 0, position(close_x, y))
-            user32.SendMessageW(handle, 0x00A1, 20, close_point)  # WM_NCLBUTTONDOWN
-            user32.SendMessageW(handle, 0x00A2, 20, close_point)  # WM_NCLBUTTONUP
+            click_window_button(0)
             assert process.wait(timeout=15) == 0
             return result["original"]
         finally:

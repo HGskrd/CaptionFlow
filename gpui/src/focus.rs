@@ -101,10 +101,11 @@ impl CaptionFlow {
     }
 
     #[cfg(target_os = "windows")]
-    fn window_buttons(maximized: bool, p: Palette) -> Div {
-        use gpui::WindowControlArea;
+    fn window_buttons(maximized: bool, p: Palette, cx: &mut Context<Self>) -> Div {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_RESTORE, ShowWindowAsync};
 
-        let button = |id: &'static str, glyph: &'static str, area: WindowControlArea, hover| {
+        let button = |id: &'static str, glyph: &'static str, close: bool| {
             div()
                 .id(id)
                 .w(px(42.))
@@ -112,34 +113,44 @@ impl CaptionFlow {
                 .flex()
                 .items_center()
                 .justify_center()
+                .cursor_pointer()
                 .text_size(px(17.))
                 .hover(move |style| {
-                    let style = style.bg(hover);
-                    if area == WindowControlArea::Close {
-                        style.text_color(white())
+                    if close {
+                        style.bg(rgb(0xb42731)).text_color(white())
                     } else {
-                        style
+                        style.bg(p.line)
                     }
                 })
-                .window_control_area(area)
                 .child(glyph)
         };
         div()
             .flex()
             .flex_none()
-            .child(button("window-minimize", "−", WindowControlArea::Min, p.line))
-            .child(button(
-                "window-maximize",
-                if maximized { "❐" } else { "□" },
-                WindowControlArea::Max,
-                p.line,
-            ))
-            .child(button(
-                "window-close",
-                "×",
-                WindowControlArea::Close,
-                rgb(0xb42731).into(),
-            ))
+            .child(
+                button("window-minimize", "−", false)
+                    .on_click(|_, window, _| window.minimize_window()),
+            )
+            .child(
+                button("window-maximize", if maximized { "❐" } else { "□" }, false)
+                    .on_click(|_, window, _| {
+                        if let Ok(handle) = HasWindowHandle::window_handle(&*window)
+                            && let RawWindowHandle::Win32(handle) = handle.as_raw()
+                        {
+                            let command = if window.is_maximized() {
+                                SW_RESTORE
+                            } else {
+                                SW_MAXIMIZE
+                            };
+                            // The platform window owns the HWND for the duration of this callback.
+                            unsafe { ShowWindowAsync(handle.hwnd.get() as _, command) };
+                        }
+                    }),
+            )
+            .child(
+                button("window-close", "×", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.request_quit(cx))),
+            )
     }
 
     pub(super) fn control_bar(
@@ -266,7 +277,7 @@ impl CaptionFlow {
                 .child(status_slot.child(status))
                 .child(buttons.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()));
             #[cfg(target_os = "windows")]
-            let toolbar = toolbar.child(Self::window_buttons(_window.is_maximized(), p));
+            let toolbar = toolbar.child(Self::window_buttons(_window.is_maximized(), p, cx));
             #[cfg(not(target_os = "windows"))]
             let toolbar = toolbar.on_mouse_down(MouseButton::Left, |event, window, _| {
                 if event.click_count >= 2 {

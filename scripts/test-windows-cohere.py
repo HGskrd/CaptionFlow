@@ -57,6 +57,9 @@ def main():
     models = list(install.rglob("*.gguf"))
     assert [model.name for model in models] == ["cohere-transcribe-2.0-nano-Q4_K_M.gguf"], models
     assert not list(install.rglob("llama*.dll")) and not (install / "python").exists()
+    assert not list(install.rglob("ggml-vulkan.dll"))
+    for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+        assert (install / name).is_file(), name
     assert not (data / "models").exists(), "The model should be loaded in place"
     names = []
     try:

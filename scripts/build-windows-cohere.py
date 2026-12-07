@@ -51,6 +51,7 @@ def stage(payload, binaries, cache):
         source.extractall(runtimes, filter="data")
     runtime = runtimes / f"transcribe-{VERSION}-{PLATFORM}"
     (runtimes / f"transcribe-native-{PLATFORM}").rename(runtime)
+    (runtime / "ggml-vulkan.dll").unlink()
     if not (runtime / "transcribe.dll").is_file():
         raise ValueError("Pinned archive is missing transcribe.dll")
 
@@ -66,8 +67,9 @@ def stage(payload, binaries, cache):
         for member in source.namelist():
             name = Path(member).name.lower()
             if name in {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll"}:
-                (runtime / name).write_bytes(source.read(member))
-    if any(not (runtime / name).is_file()
+                # The native app and helpers need the CRT before runtime loading.
+                (payload / name).write_bytes(source.read(member))
+    if any(not (payload / name).is_file()
            for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")):
         raise ValueError("Pinned build-time source lacks the Microsoft Visual C++ redistributables")
 

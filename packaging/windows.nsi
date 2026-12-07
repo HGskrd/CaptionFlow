@@ -79,6 +79,12 @@ Section "Uninstall"
   Delete "$INSTDIR\CaptionFlowGPUI.exe"
   Delete "$INSTDIR\CaptionFlowWorker.exe"
   Delete "$INSTDIR\CaptionFlowAudio.exe"
+!ifdef COHERE_OFFLINE
+  Delete "$INSTDIR\msvcp140.dll"
+  Delete "$INSTDIR\vcruntime140.dll"
+  Delete "$INSTDIR\vcruntime140_1.dll"
+  Delete "$INSTDIR\vcomp140.dll"
+!endif
   Delete "$INSTDIR\update-manifest.json"
   Delete "$INSTDIR\Start CaptionFlow.cmd"
   Delete "$INSTDIR\README.txt"

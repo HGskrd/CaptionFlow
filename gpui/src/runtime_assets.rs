@@ -41,6 +41,60 @@ pub const HY_MT2_MODEL: ModelSpec = ModelSpec {
     sha256: "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
 };
 
+pub const COHERE_MODEL_ID: &str = "CohereLabs/cohere-transcribe-2.0-nano";
+pub const COHERE_IDENTITY: &str = "cohere-nano";
+pub const COHERE_VERSION: &str = "0.6.0";
+const COHERE_MODEL: ModelSpec = ModelSpec {
+    repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+    revision: "e964315c3683c5c767418452ccce0819f455ac11",
+    file: "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+    sha256: "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+};
+
+fn cohere_archive() -> (&'static str, &'static str) {
+    match platform_key() {
+        "macos-aarch64" => (
+            "macos-arm64-metal",
+            "fd0449374270bf29e38669dbb503d9ab646b0ee6f04a6fff208f2e76c41bde2a",
+        ),
+        "macos-x86_64" => (
+            "macos-x86_64-cpu",
+            "0b5382a82b973c6d2bed58a6fb309af0eb863fc3296a220d5f548dc2c7c3967f",
+        ),
+        "windows-x86_64" => (
+            "windows-x86_64-cpu-vulkan",
+            "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f",
+        ),
+        _ => (
+            "linux-x86_64-cpu-vulkan",
+            "6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d",
+        ),
+    }
+}
+
+pub fn has_local_cohere_assets(roots: &[PathBuf]) -> bool {
+    let (platform, _) = cohere_archive();
+    let archive = format!("transcribe-native-{COHERE_VERSION}-{platform}.tar.gz");
+    roots.iter().any(|root| {
+        root.join("downloads").join(&archive).is_file() || cohere_library(root, platform).is_file()
+    }) && roots
+        .iter()
+        .any(|root| root.join("models").join(COHERE_MODEL.file).is_file())
+}
+
+fn cohere_library(root: &Path, platform: &str) -> PathBuf {
+    let name = if cfg!(windows) {
+        "transcribe.dll"
+    } else if cfg!(target_os = "macos") {
+        "libtranscribe.dylib"
+    } else {
+        "libtranscribe.so"
+    };
+    root.join("runtimes")
+        .join(format!("transcribe-{COHERE_VERSION}-{platform}"))
+        .join(name)
+}
+
 pub const DIAR_MODEL: ModelSpec = ModelSpec {
     repo: "nvidia/Nemotron-3-Diarization",
     revision: "f667ed73aee57d40cc39428eb768b4fd87a0a29e",
@@ -656,75 +710,164 @@ pub fn install_nemotron(
     });
 
     if translation {
-        let tx_url = format!(
-            "https://huggingface.co/{}/resolve/{}/{}",
-            HY_MT2_MODEL.repo, HY_MT2_MODEL.revision, HY_MT2_MODEL.file
-        );
-        let tx_path = download_verified(
-            &tx_url,
-            &root.join("models").join(HY_MT2_MODEL.file),
-            HY_MT2_MODEL.sha256,
+        let (model, server) = install_translation(
+            &root,
+            backend,
+            Some(&sdk),
             allow_network,
             cancelled,
             progress,
         )?;
-        let llama_key = if plat == "macos-aarch64" {
-            plat.to_owned()
-        } else {
-            key
-        };
-        let (suffix, checksum) = llama_asset(&llama_key)
-            .ok_or_else(|| format!("No pinned translation runtime for {llama_key}"))?;
-        let llama_name = format!("llama-{LLAMA_TAG}-bin-{suffix}");
-        let llama_url = format!(
-            "https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/{llama_name}"
-        );
-        let llama_target = root.join("runtimes").join(format!("llama-{llama_key}"));
-        let llama_dir = if llama_target.join(".complete").is_file() {
-            llama_target
-        } else {
-            let llama_archive = download_verified(
-                &llama_url,
-                &root.join("downloads").join(&llama_name),
-                checksum,
-                allow_network,
-                cancelled,
-                progress,
-            )?;
-            progress(&format!("Extracting {llama_name}…"));
-            extract_verified(&llama_archive, &llama_target)?
-        };
-        let server_name = if cfg!(windows) {
-            "llama-server.exe"
-        } else {
-            "llama-server"
-        };
-        let server = find_file_recursive(&llama_dir, server_name)
-            .ok_or_else(|| "Pinned llama release contains no llama-server".to_owned())?;
-        #[cfg(windows)]
-        if let Some(server_parent) = server.parent() {
-            if let Ok(entries) = fs::read_dir(sdk.join("bin")) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if let Some(n) = path.file_name().and_then(|s| s.to_str()) {
-                        let lower = n.to_ascii_lowercase();
-                        if (lower.starts_with("msvcp140")
-                            || lower.starts_with("vcruntime140")
-                            || lower == "concrt140.dll"
-                            || lower == "vcomp140.dll")
-                            && lower.ends_with(".dll")
-                        {
-                            let _ = fs::copy(&path, server_parent.join(n));
-                        }
-                    }
-                }
-            }
-        }
-        cfg["translation_model"] = json!(tx_path.to_string_lossy());
-        cfg["llama_server"] = json!(server.to_string_lossy());
+        cfg["translation_model"] = json!(model);
+        cfg["llama_server"] = json!(server);
     }
 
     Ok(cfg)
+}
+
+pub fn install_cohere(
+    root: &Path,
+    backend: &str,
+    allow_network: bool,
+    cancelled: &AtomicBool,
+    progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<Value, String> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let (platform, checksum) = cohere_archive();
+    let library = cohere_library(&root, platform);
+    let sdk = library.parent().expect("transcribe runtime directory");
+    let marker = sdk.join(".complete");
+    if !marker.is_file() || !library.is_file() {
+        let archive = format!("transcribe-native-{COHERE_VERSION}-{platform}.tar.gz");
+        let downloaded = download_verified(
+            &format!(
+                "https://github.com/handy-computer/transcribe.cpp/releases/download/v{COHERE_VERSION}/{archive}"
+            ),
+            &root.join("downloads").join(&archive),
+            checksum,
+            allow_network,
+            cancelled,
+            progress,
+        )?;
+        if marker.is_file() {
+            fs::remove_file(&marker)
+                .map_err(|error| format!("Could not reset Cohere runtime: {error}"))?;
+        }
+        progress(&format!("Extracting {archive}…"));
+        extract_verified(&downloaded, sdk)?;
+    }
+    if !library.is_file() {
+        return Err(
+            "The verified Cohere runtime archive contains no library for this platform.".into(),
+        );
+    }
+    let model = download_verified(
+        &format!(
+            "https://huggingface.co/{}/resolve/{}/{}",
+            COHERE_MODEL.repo, COHERE_MODEL.revision, COHERE_MODEL.file
+        ),
+        &root.join("models").join(COHERE_MODEL.file),
+        COHERE_MODEL.sha256,
+        allow_network,
+        cancelled,
+        progress,
+    )?;
+    Ok(json!({
+        "type": "configure",
+        "speech_backend": COHERE_IDENTITY,
+        "speech_identity": COHERE_IDENTITY,
+        "native_backend": backend,
+        "native_sdk": library,
+        "speech_model": model,
+        "gpu": if backend == "cpu" { -1 } else { 0 },
+        "cache_dir": root.join("models"),
+        "allow_downloads": false,
+        "translation_backend": "llama",
+        "translation_model_type": "hunyuan_v1_dense",
+    }))
+}
+
+pub fn install_translation(
+    root: &Path,
+    backend: &str,
+    #[cfg_attr(not(windows), allow(unused_variables))] nemo_sdk: Option<&Path>,
+    allow_network: bool,
+    cancelled: &AtomicBool,
+    progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(PathBuf, PathBuf), String> {
+    let tx_url = format!(
+        "https://huggingface.co/{}/resolve/{}/{}",
+        HY_MT2_MODEL.repo, HY_MT2_MODEL.revision, HY_MT2_MODEL.file
+    );
+    let tx_path = download_verified(
+        &tx_url,
+        &root.join("models").join(HY_MT2_MODEL.file),
+        HY_MT2_MODEL.sha256,
+        allow_network,
+        cancelled,
+        progress,
+    )?;
+    let plat = platform_key();
+    let llama_key = if plat == "macos-aarch64" {
+        plat.to_owned()
+    } else {
+        format!("{plat}-{backend}")
+    };
+    let (suffix, checksum) = llama_asset(&llama_key)
+        .ok_or_else(|| format!("No pinned translation runtime for {llama_key}"))?;
+    let llama_name = format!("llama-{LLAMA_TAG}-bin-{suffix}");
+    let llama_url =
+        format!("https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/{llama_name}");
+    let llama_target = root.join("runtimes").join(format!("llama-{llama_key}"));
+    let llama_dir = if llama_target.join(".complete").is_file() {
+        llama_target
+    } else {
+        let llama_archive = download_verified(
+            &llama_url,
+            &root.join("downloads").join(&llama_name),
+            checksum,
+            allow_network,
+            cancelled,
+            progress,
+        )?;
+        progress(&format!("Extracting {llama_name}…"));
+        extract_verified(&llama_archive, &llama_target)?
+    };
+    let server_name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    let server = find_file_recursive(&llama_dir, server_name)
+        .ok_or_else(|| "Pinned llama release contains no llama-server".to_owned())?;
+    #[cfg(windows)]
+    if let (Some(parent), Some(sdk)) = (server.parent(), nemo_sdk) {
+        seed_windows_crt(&sdk.join("bin"), parent);
+    }
+
+    Ok((tx_path, server))
+}
+
+#[cfg(windows)]
+pub fn seed_windows_crt(source: &Path, destination: &Path) {
+    let Ok(entries) = fs::read_dir(source) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if lower.ends_with(".dll")
+            && (lower.starts_with("msvcp140")
+                || lower.starts_with("vcruntime140")
+                || lower == "concrt140.dll"
+                || lower == "vcomp140.dll")
+        {
+            let target = destination.join(&name);
+            if !target.is_file() {
+                let _ = fs::copy(entry.path(), target);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

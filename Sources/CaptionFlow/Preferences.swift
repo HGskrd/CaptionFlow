@@ -32,6 +32,7 @@ struct Preferences: Codable {
         #endif
     }
     static let nemotronSpeechModel = "nvidia/nemotron-3.5-asr-streaming-0.6b"
+    static let cohereNanoSpeechModel = "CohereLabs/cohere-transcribe-2.0-nano"
     static let reduxSpeechModel = "moondream/parakeet-redux"
     static let phononSpeechModel = "FermionResearch/Phonon-2.5"
 
@@ -67,8 +68,17 @@ struct Preferences: Codable {
     var diarizationModel: String?
     var allowDownloads = true
     var pythonPath = Self.supportsMLX ? "/opt/homebrew/bin/python3.11" : "/usr/local/bin/python3.11"
-    var effectiveSpeechModel: String { Self.supportsMLX ? speechModel : Self.nemotronSpeechModel }
-    var effectiveTranslationModel: String { Self.supportsMLX ? translationModel : Self.hyMT2GGUFTranslationModel }
+    var usesCohereNano: Bool { speechModel == Self.cohereNanoSpeechModel }
+    var effectiveSpeechModel: String { Self.supportsMLX || usesCohereNano ? speechModel : Self.nemotronSpeechModel }
+    var effectiveTranslationModel: String { Self.supportsMLX && !usesCohereNano ? translationModel : Self.hyMT2GGUFTranslationModel }
+    var spokenLanguageCodes: [String] {
+        usesCohereNano
+            ? ["en", "fr", "es", "de", "it", "pt", "el", "nl", "pl", "ar", "zh", "ja", "ko", "vi"]
+            : ["en", "fr", "es", "de", "it", "pt", "nl", "pl", "ru", "uk", "ar", "hi", "zh", "ja", "ko"]
+    }
+    var effectiveSourceLanguage: String {
+        usesCohereNano && !spokenLanguageCodes.contains(sourceLanguage) ? "auto" : sourceLanguage
+    }
     var silenceThreshold = 0.008
     // Optional storage keeps preferences written by older builds decodable.
     var voxtralDualDelay: Bool?

@@ -128,7 +128,7 @@ final class Dictation {
             overlay.show("Stop captions to dictate", screen: nil, dismiss: true)
             return
         }
-        guard state.installed else {
+        guard state.installed || state.canUseNativeWorker else {
             overlay.show("Finish setup in CaptionFlow", screen: nil, dismiss: true)
             return
         }
@@ -203,7 +203,7 @@ final class Dictation {
                 "type": "configure", "dictation": true, "speech_model": p.effectiveSpeechModel,
                 "targets": [session.translationLanguage].compactMap { $0 },
                 "translation_model": p.effectiveTranslationModel,
-                "source_language": p.sourceLanguage, "allow_downloads": p.allowDownloads,
+                "source_language": p.effectiveSourceLanguage, "allow_downloads": p.allowDownloads,
                 "cache_dir": WorkerBridge.support.appendingPathComponent("models").path,
                 "silence_threshold": p.silenceThreshold, "voxtral_dual_delay": false,
                 "voxtral_delay_ms": p.effectiveVoxtralDualDelay ? p.effectiveVoxtralCorrectionDelayMS : p.effectiveVoxtralDelayMS,

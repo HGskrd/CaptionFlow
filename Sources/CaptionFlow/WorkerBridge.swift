@@ -44,6 +44,9 @@ final class WorkerBridge: @unchecked Sendable {
         if ProcessInfo.processInfo.environment["CAPTIONFLOW_FORCE_PYTHON_WORKER"] == "1" {
             return nil
         }
+        if configuration["speech_model"] as? String == Preferences.cohereNanoSpeechModel {
+            return configuration
+        }
         let targets = (configuration["targets"] as? [String])?.filter { !$0.isEmpty } ?? []
         if configuration["speech_backend"] as? String == "nemo" {
             if targets.isEmpty || configuration["translation_backend"] as? String == "llama" {
@@ -225,6 +228,11 @@ final class WorkerBridge: @unchecked Sendable {
             launchExecutable = worker
             launchArguments = []
             binaryAudio = true
+        }
+        if !binaryAudio, arguments == nil, configuration["speech_model"] as? String == Preferences.cohereNanoSpeechModel {
+            throw NSError(domain: "CaptionFlow inference", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Cohere Transcribe 2 Nano requires the native CaptionFlow worker."
+            ])
         }
         useBinaryAudio = binaryAudio
         let p = Process(); p.executableURL = launchExecutable

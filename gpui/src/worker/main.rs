@@ -4,12 +4,14 @@
 //! Drop-in wire-compatible with `Sources/CaptionFlow/Resources/worker/worker.py`,
 //! plus zero-copy binary PCM framing (`0x00` + u32_le length + f32_le samples).
 
+mod cohere;
 mod inbox;
 mod nemo;
 #[path = "../runtime_assets.rs"]
 mod runtime_assets;
 mod translate;
 
+use cohere::CohereRecognizer;
 use inbox::{AudioInbox, SAMPLE_RATE};
 use nemo::{LiveDiarization, NemoRecognizer};
 use serde_json::{Value, json};
@@ -111,6 +113,22 @@ fn install_signal_handlers() {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "--probe-cohere") {
+        let result = match args.as_slice() {
+            [_, _, library, backend] => {
+                cohere::probe(Path::new(library), &backend.to_string_lossy())
+            }
+            _ => Err("Expected Cohere library path and backend.".into()),
+        };
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(unix)]
     install_signal_handlers();
     let proto = Arc::new(Protocol::open());
@@ -213,6 +231,51 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         }
     }
 
+    if cfg["speech_model"].as_str() == Some(runtime_assets::COHERE_MODEL_ID) {
+        let cache = cfg["cache_dir"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing cache_dir for Cohere Transcribe 2 Nano.")?;
+        let cache = expand_tilde(cache);
+        let root = cache.parent().ok_or("Invalid cache_dir path.")?;
+        let backend = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "metal"
+        } else {
+            "cpu"
+        };
+        let allow_network = cfg["allow_downloads"].as_bool().unwrap_or(false);
+        let cancelled = AtomicBool::new(false);
+        let progress = |msg: &str| proto.status(msg);
+        let managed =
+            runtime_assets::install_cohere(root, backend, allow_network, &cancelled, &progress)?;
+        for key in [
+            "speech_backend",
+            "native_backend",
+            "native_sdk",
+            "speech_model",
+            "gpu",
+        ] {
+            cfg[key] = managed[key].clone();
+        }
+        if cfg["targets"]
+            .as_array()
+            .is_some_and(|targets| !targets.is_empty())
+        {
+            let (model, server) = runtime_assets::install_translation(
+                root,
+                backend,
+                None,
+                allow_network,
+                &cancelled,
+                &progress,
+            )?;
+            cfg["translation_backend"] = managed["translation_backend"].clone();
+            cfg["translation_model_type"] = managed["translation_model_type"].clone();
+            cfg["translation_model"] = json!(model);
+            cfg["llama_server"] = json!(server);
+        }
+    }
+
     let native_sdk = cfg
         .get("native_sdk")
         .and_then(Value::as_str)
@@ -249,18 +312,31 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         .unwrap_or(false);
     let cache_dir = cfg.get("cache_dir").and_then(Value::as_str);
 
-    proto.status("Loading Nemotron Native…");
-    let recognizer = NemoRecognizer::new(
-        &expand_tilde(native_sdk),
-        &expand_tilde(speech_model),
-        gpu,
-        right_context,
-    )?;
+    let mut cohere = None;
+    let mut nemotron = None;
+    if cfg["speech_backend"].as_str() == Some(runtime_assets::COHERE_IDENTITY) {
+        proto.status("Loading Cohere Transcribe 2 Nano…");
+        cohere = Some(CohereRecognizer::new(
+            &expand_tilde(native_sdk),
+            &expand_tilde(speech_model),
+            &native_backend,
+            &source_language,
+        )?);
+    } else {
+        proto.status("Loading Nemotron Native…");
+        nemotron = Some(NemoRecognizer::new(
+            &expand_tilde(native_sdk),
+            &expand_tilde(speech_model),
+            gpu,
+            right_context,
+        )?);
+    }
 
-    let diarization = if let Some(diar_val) = cfg
-        .get("diarization_model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    let diarization = if let Some(recognizer) = &nemotron
+        && let Some(diar_val) = cfg
+            .get("diarization_model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
     {
         proto.status("Loading optional speaker detection model…");
         let diar_path = resolve_diarization_path(diar_val, cache_dir);
@@ -411,12 +487,12 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
 
     proto.emit(json!({
         "type": "ready",
-        "engine": "nemotron_native",
+        "engine": if cohere.is_some() { "cohere_nano" } else { "nemotron_native" },
         "backend": native_backend,
-        "runtime_version": recognizer.version,
+        "runtime_version": nemotron.as_ref().map_or(runtime_assets::COHERE_VERSION, |model| model.version.as_str()),
         "runtime_details": Value::Null,
         "translation_gpu_layers": translations.as_ref().and_then(|t| t.gpu_layers()),
-        "streaming": true,
+        "streaming": cohere.is_none(),
     }));
 
     let mut revision: u64 = 0;
@@ -466,51 +542,56 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         Ok(())
     };
 
-    let stream_result: Result<(), String> = (|| {
-        let mut stream = None;
-        let mut last_text = String::new();
-        while let Some(job) = inbox.next_stream() {
-            if stream.is_none() {
-                stream = Some(recognizer.open_stream(&source_language)?);
-                last_text.clear();
-            }
-            let started = Instant::now();
-            let mut got_final = false;
-            let results = stream
-                .as_mut()
-                .unwrap()
-                .push(&job.samples, job.is_final)?;
-            for res in results {
-                if !res.text.is_empty() && (res.text != last_text || res.is_final) {
-                    last_text = res.text.clone();
-                    publish(
-                        job.utterance,
-                        &res.text,
-                        res.is_final,
-                        started.elapsed().as_secs_f64(),
-                        Some(res.audio_processed_seconds),
-                    )?;
-                    got_final |= res.is_final;
+    let stream_result = if let Some(model) = &mut cohere {
+        run_cohere(&inbox, model, dictation, &mut publish)
+    } else if let Some(recognizer) = nemotron {
+        (|| {
+            let mut stream = None;
+            let mut last_text = String::new();
+            while let Some(job) = inbox.next_stream() {
+                if stream.is_none() {
+                    stream = Some(recognizer.open_stream(&source_language)?);
+                    last_text.clear();
+                }
+                let started = Instant::now();
+                let mut got_final = false;
+                let results = stream.as_mut().unwrap().push(&job.samples, job.is_final)?;
+                for res in results {
+                    if !res.text.is_empty() && (res.text != last_text || res.is_final) {
+                        last_text = res.text.clone();
+                        publish(
+                            job.utterance,
+                            &res.text,
+                            res.is_final,
+                            started.elapsed().as_secs_f64(),
+                            Some(res.audio_processed_seconds),
+                        )?;
+                        got_final |= res.is_final;
+                    }
+                }
+                if job.is_final {
+                    if !last_text.is_empty() && !got_final {
+                        publish(
+                            job.utterance,
+                            &last_text,
+                            true,
+                            started.elapsed().as_secs_f64(),
+                            None,
+                        )?;
+                    }
+                    stream = None;
                 }
             }
-            if job.is_final {
-                if !last_text.is_empty() && !got_final {
-                    publish(
-                        job.utterance,
-                        &last_text,
-                        true,
-                        started.elapsed().as_secs_f64(),
-                        None,
-                    )?;
-                }
-                stream = None;
-            }
-        }
-        Ok(())
-    })();
+            Ok(())
+        })()
+    } else {
+        unreachable!("one speech engine was opened")
+    };
 
     // Ensure reader thread exits before draining sidecars.
-    let _ = reader_thread.join();
+    if stream_result.is_ok() {
+        let _ = reader_thread.join();
+    }
     if let Some(diar) = &diarization {
         diar.finish();
     }
@@ -524,6 +605,57 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
     tx_result?;
     if let Some(err) = inbox.error() {
         return Err(err);
+    }
+    Ok(())
+}
+
+fn run_cohere(
+    inbox: &AudioInbox,
+    model: &mut CohereRecognizer,
+    dictation: bool,
+    publish: &mut impl FnMut(u64, &str, bool, f64, Option<f64>) -> Result<(), String>,
+) -> Result<(), String> {
+    const DRAFT_INTERVAL: usize = SAMPLE_RATE * 3 / 2;
+    const MIN_AUDIO: usize = SAMPLE_RATE / 5;
+    let mut samples = Vec::new();
+    let mut decoded_samples = 0;
+    let mut last_text = String::new();
+    while let Some(job) = inbox.next_stream() {
+        samples.extend(job.samples);
+        let started = Instant::now();
+        if samples.len() >= MIN_AUDIO
+            && (job.is_final && samples.len() > decoded_samples
+                || !dictation && samples.len() - decoded_samples >= DRAFT_INTERVAL)
+        {
+            let text = model.transcribe(&samples)?;
+            decoded_samples = samples.len();
+            if !job.is_final && !text.is_empty() && text != last_text {
+                publish(
+                    job.utterance,
+                    &text,
+                    false,
+                    started.elapsed().as_secs_f64(),
+                    Some(decoded_samples as f64 / SAMPLE_RATE as f64),
+                )?;
+            }
+            if !text.is_empty() {
+                last_text = text;
+            }
+        }
+        if job.is_final {
+            if !last_text.is_empty() {
+                publish(
+                    job.utterance,
+                    &last_text,
+                    true,
+                    started.elapsed().as_secs_f64(),
+                    Some(decoded_samples as f64 / SAMPLE_RATE as f64),
+                )?;
+            }
+            samples.clear();
+            decoded_samples = 0;
+            last_text.clear();
+        }
     }
     Ok(())
 }

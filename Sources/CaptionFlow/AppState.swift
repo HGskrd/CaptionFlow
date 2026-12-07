@@ -79,6 +79,7 @@ final class AppState: ObservableObject {
         return config["model_type"] as? String == "voxtral_realtime"
     }
     var speechModelNote: String {
+        if preferences.usesCohereNano { return "Cohere Transcribe 2 Nano · 450M · 14 languages · live audio chunks" }
         if !Preferences.supportsMLX { return "Nemotron streaming · CPU" }
         switch preferences.speechModel {
         case Preferences.whisperSmallSpeechModel: return "Whisper Small · multilingual · balanced"
@@ -90,7 +91,7 @@ final class AppState: ObservableObject {
     }
     var translationModelNote: String {
         if !Preferences.supportsMLX { return "Hy-MT2 · CPU · translates completed phrases" }
-        if preferences.translationModel == Preferences.hyMT2GGUFTranslationModel {
+        if preferences.effectiveTranslationModel == Preferences.hyMT2GGUFTranslationModel {
             return "Hy-MT2 · GGUF · native Metal · zero Python"
         }
         if preferences.translationModel == Preferences.hyMT2TranslationModel {
@@ -133,7 +134,7 @@ final class AppState: ObservableObject {
             "type": "configure", "speech_model": preferences.effectiveSpeechModel,
             "diarization_model": preferences.diarizationModel ?? "",
             "translation_model": preferences.effectiveTranslationModel, "targets": preferences.displayMode == .original ? [] : preferences.targets,
-            "source_language": preferences.sourceLanguage, "allow_downloads": preferences.allowDownloads,
+            "source_language": preferences.effectiveSourceLanguage, "allow_downloads": preferences.allowDownloads,
             "cache_dir": WorkerBridge.support.appendingPathComponent("models").path,
             "silence_threshold": preferences.silenceThreshold,
             "voxtral_dual_delay": preferences.effectiveVoxtralDualDelay,
@@ -151,6 +152,10 @@ final class AppState: ObservableObject {
             capturePermissionIssue = true
             let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "CaptionFlow"
             error = "Allow \(appName) in System Settings → Privacy & Security → Screen & System Audio Recording. If its switch is already enabled for an older build, remove and add only the \(appName) entry, then quit and reopen it."
+            return
+        }
+        if preferences.usesCohereNano && !canUseNativeWorker {
+            error = "Cohere Transcribe 2 Nano requires the native CaptionFlow worker."
             return
         }
         guard installed || canUseNativeWorker else { install { [weak self] in self?.start(file: file) }; return }

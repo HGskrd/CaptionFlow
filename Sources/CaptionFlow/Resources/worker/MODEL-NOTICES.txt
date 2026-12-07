@@ -17,5 +17,11 @@ https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
 CaptionFlow uses the published Q8_0 GGUF checkpoint with NeMo-Speech.cpp.
 See the original model card for its licence and attribution.
 
+Cohere Transcribe 2 Nano by Cohere and Cohere Labs:
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+CaptionFlow uses the Q4_K_M GGUF conversion from Handy Computer with transcribe.cpp:
+https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf
+The original and converted weights are licensed under Apache 2.0.
+
 These checkpoints are downloaded separately after consent. Runtime licences
 are included with their Python wheels and native release archives.

@@ -10,6 +10,8 @@ Linux x86_64: download the **[AppImage](https://github.com/HGskrd/CaptionFlow/re
 
 Choose your audio source, spoken language, and any number of translation targets in Settings. Each target has its own caption lane. Settings opens by default in windowed mode. In full screen, open it from the View menu. Stop interrupts processing, and model loading shows its current stage and elapsed time.
 
+In **Settings → Models → Speech**, choose **Cohere Transcribe 2 Nano** for on-device captions in 14 languages. Nano processes short audio chunks and updates captions as the phrase develops. Its first use requires a 335 MB model download plus the inference runtime. Translation with Nano uses Hy-MT2.
+
 Choose **Start listening** to begin transcribing. **Copy transcript** copies the current session, including text that has scrolled off screen. After you stop, open **History** to read, copy, or delete a saved session. History is stored locally and is available after you quit and reopen CaptionFlow.
 
 On macOS, choose **Session → Transcribe Audio File…** (⌘O) to caption a recording on-device at playback speed with your current language and model settings. Captioning stops at the end of the file. Press ⌘R to stop early.

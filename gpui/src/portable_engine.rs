@@ -46,6 +46,21 @@ const DEFAULT_LANGUAGES: &[&str] = &[
     "Ukrainian",
 ];
 
+const COHERE_LANGUAGES: [(&str, &str); 12] = [
+    ("Arabic", "ar"),
+    ("Chinese", "zh"),
+    ("Dutch", "nl"),
+    ("German", "de"),
+    ("Greek", "el"),
+    ("Italian", "it"),
+    ("Japanese", "ja"),
+    ("Korean", "ko"),
+    ("Polish", "pl"),
+    ("Portuguese", "pt"),
+    ("Spanish", "es"),
+    ("Vietnamese", "vi"),
+];
+
 const DIAR_MODEL_ID: &str = "nvidia/Nemotron-3-Diarization";
 const DIAR_MODEL_FILE: &str = "Nemotron-3-Diarization.q8_0.gguf";
 
@@ -471,6 +486,21 @@ impl EngineState {
         } else {
             self.targets.join(", ")
         };
+        let cohere = self.speech == runtime_assets::COHERE_IDENTITY;
+        let mut spoken_languages = vec![
+            ("French", "French"), ("English", "English"), ("Auto", "Auto"),
+        ];
+        if cohere {
+            spoken_languages.extend(COHERE_LANGUAGES.iter().map(|(name, _)| (*name, *name)));
+        }
+        let source_language = if spoken_languages
+            .iter()
+            .any(|(name, _)| *name == self.source_language)
+        {
+            self.source_language.as_str()
+        } else {
+            "Auto"
+        };
         let language = vec![
             section(
                 "Listening",
@@ -486,12 +516,8 @@ impl EngineState {
                     field(
                         "sourceLanguage",
                         "Spoken language",
-                        json!(self.source_language),
-                        vec![
-                            ("French", "French"),
-                            ("English", "English"),
-                            ("Auto", "Auto"),
-                        ],
+                        json!(source_language),
+                        spoken_languages,
                         "select",
                         running,
                     ),
@@ -538,6 +564,12 @@ impl EngineState {
         };
 
         let mut speech_choices = vec![("nemotron", "Nemotron 3.5 · 0.6B · streaming")];
+        if !self.offline_only || cohere || runtime_assets::has_local_cohere_assets(&self.search_roots()) {
+            speech_choices.push((
+                runtime_assets::COHERE_IDENTITY,
+                "Cohere Transcribe 2 Nano · 450M",
+            ));
+        }
         if !cfg!(target_os = "linux") && !self.offline_only {
             speech_choices.push(("phonon", "Phonon 2.5 · compact · CPU chunks"));
         }
@@ -1105,6 +1137,10 @@ impl PortableEngine {
                     let lang_code = match s.source_language.as_str() {
                         "French" => "fr",
                         "English" => "en",
+                        name if s.speech == runtime_assets::COHERE_IDENTITY => COHERE_LANGUAGES
+                            .iter()
+                            .find(|(language, _)| *language == name)
+                            .map_or("auto", |(_, code)| *code),
                         _ => "auto",
                     };
                     cfg["source_language"] = json!(lang_code);
@@ -1425,16 +1461,20 @@ impl Drop for PortableEngine {
 }
 
 fn spawn_worker(root: &Path, cfg: &Value) -> Result<(Child, bool), String> {
-    let is_nemo = cfg.get("speech_backend").and_then(Value::as_str) == Some("nemo");
+    let speech_backend = cfg["speech_backend"].as_str();
+    let cohere = speech_backend == Some(runtime_assets::COHERE_IDENTITY);
+    let native_speech = cohere || speech_backend == Some("nemo");
     let targets_empty = cfg
         .get("targets")
         .and_then(Value::as_array)
         .is_none_or(|a| a.is_empty());
     let is_llama = cfg.get("translation_backend").and_then(Value::as_str) == Some("llama");
-    let can_native = is_nemo && (targets_empty || is_llama);
+    let can_native = native_speech && (targets_empty || is_llama);
 
     let (mut cmd, native) = if can_native && let Some(worker) = find_native_worker(root) {
         (Command::new(worker), true)
+    } else if cohere {
+        return Err("Cohere Transcribe 2 Nano requires the native CaptionFlow worker.".into());
     } else {
         let python = find_python(root)
             .ok_or_else(|| "Python runtime not found for fallback speech worker.".to_owned())?;
@@ -1706,7 +1746,8 @@ fn run_setup_job(
     cancelled: Arc<AtomicBool>,
     auto: bool,
 ) {
-    let result: Result<Option<String>, String> = if speech == "nemotron" {
+    let cohere = speech == runtime_assets::COHERE_IDENTITY;
+    let result: Result<Option<String>, String> = if speech == "nemotron" || cohere {
         // Pure-Rust native runtime & model verification/installation (zero Python).
         (|| {
             runtime_assets::seed_bundled_data(&root, &data);
@@ -1717,17 +1758,49 @@ fn run_setup_job(
                 s.dirty = true;
             };
             let run_for = |candidate: &str| -> Result<(), String> {
-                let cfg = runtime_assets::install_nemotron(
-                    &data,
-                    candidate,
-                    true,
-                    &diar,
-                    allow_network,
-                    &cancelled,
-                    &progress,
-                )?;
-                runtime_assets::doctor(&cfg)?;
-                let dest = data.join(format!("configuration-{candidate}.json"));
+                let cfg = if cohere {
+                    let mut cfg = runtime_assets::install_cohere(
+                        &data, candidate, allow_network, &cancelled, &progress,
+                    )?;
+                    let worker =
+                        find_native_worker(&root).ok_or("Missing native CaptionFlow worker.")?;
+                    let library = cfg["native_sdk"]
+                        .as_str()
+                        .ok_or("Missing Cohere runtime library.")?;
+                    #[cfg(windows)]
+                    if let Some(directory) = Path::new(library).parent() {
+                        runtime_assets::seed_windows_crt(&root.join("python"), directory);
+                    }
+                    progress("Checking Cohere compute backend…");
+                    let mut probe = Command::new(worker);
+                    probe.args(["--probe-cohere", library, candidate]);
+                    configure_hidden(&mut probe);
+                    let probe = probe.output()
+                        .map_err(|error| format!("Could not verify Cohere runtime: {error}"))?;
+                    if !probe.status.success() {
+                        return Err(format!(
+                            "Cohere runtime verification failed: {}",
+                            String::from_utf8_lossy(&probe.stderr).trim()
+                        ));
+                    }
+                    let (model, server) = runtime_assets::install_translation(
+                        &data, candidate, None, allow_network, &cancelled, &progress,
+                    )?;
+                    #[cfg(windows)]
+                    if let Some(directory) = server.parent() {
+                        runtime_assets::seed_windows_crt(&root.join("python"), directory);
+                    }
+                    cfg["translation_model"] = json!(model);
+                    cfg["llama_server"] = json!(server);
+                    cfg
+                } else {
+                    let cfg = runtime_assets::install_nemotron(
+                        &data, candidate, true, &diar, allow_network, &cancelled, &progress,
+                    )?;
+                    runtime_assets::doctor(&cfg)?;
+                    cfg
+                };
+                let dest = state.lock().unwrap().config_path(Some(candidate), Some(&speech));
                 fs::write(
                     dest,
                     serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?,

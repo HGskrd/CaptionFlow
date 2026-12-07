@@ -39,7 +39,7 @@ def stage(payload, binaries, cache):
         cache / MODEL, MODEL_DIGEST,
     )
     models = data / "models"
-    models.mkdir()
+    models.mkdir(parents=True)
     shutil.copy2(model, models)
     archive = download(
         f"https://github.com/handy-computer/transcribe.cpp/releases/download/v{VERSION}/{ARCHIVE}",

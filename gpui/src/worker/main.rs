@@ -14,6 +14,7 @@ mod translate;
 use cohere::CohereRecognizer;
 use inbox::{AudioInbox, SAMPLE_RATE};
 use nemo::{LiveDiarization, NemoRecognizer};
+use runtime_assets::CohereModel;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -231,11 +232,14 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         }
     }
 
-    if cfg["speech_model"].as_str() == Some(runtime_assets::COHERE_MODEL_ID) {
+    if let Some(model) = cfg["speech_model"]
+        .as_str()
+        .and_then(CohereModel::from_repo)
+    {
         let cache = cfg["cache_dir"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or("Missing cache_dir for Cohere Transcribe 2 Nano.")?;
+            .ok_or("Missing cache_dir for Cohere Transcribe 2.")?;
         let cache = expand_tilde(cache);
         let root = cache.parent().ok_or("Invalid cache_dir path.")?;
         let backend = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -246,8 +250,14 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         let allow_network = cfg["allow_downloads"].as_bool().unwrap_or(false);
         let cancelled = AtomicBool::new(false);
         let progress = |msg: &str| proto.status(msg);
-        let managed =
-            runtime_assets::install_cohere(root, backend, allow_network, &cancelled, &progress)?;
+        let managed = runtime_assets::install_cohere(
+            root,
+            model,
+            backend,
+            allow_network,
+            &cancelled,
+            &progress,
+        )?;
         for key in [
             "speech_backend",
             "native_backend",
@@ -314,8 +324,11 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
 
     let mut cohere = None;
     let mut nemotron = None;
-    if cfg["speech_backend"].as_str() == Some(runtime_assets::COHERE_IDENTITY) {
-        proto.status("Loading Cohere Transcribe 2 Nano…");
+    let cohere_variant = cfg["speech_backend"]
+        .as_str()
+        .and_then(CohereModel::from_identity);
+    if let Some(variant) = cohere_variant {
+        proto.status(&format!("Loading {}…", variant.label()));
         cohere = Some(CohereRecognizer::new(
             &expand_tilde(native_sdk),
             &expand_tilde(speech_model),
@@ -487,7 +500,11 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
 
     proto.emit(json!({
         "type": "ready",
-        "engine": if cohere.is_some() { "cohere_nano" } else { "nemotron_native" },
+        "engine": match cohere_variant {
+            Some(CohereModel::Nano) => "cohere_nano",
+            Some(CohereModel::Full) => "cohere_full",
+            None => "nemotron_native",
+        },
         "backend": native_backend,
         "runtime_version": nemotron.as_ref().map_or(runtime_assets::COHERE_VERSION, |model| model.version.as_str()),
         "runtime_details": Value::Null,
@@ -543,7 +560,12 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
     };
 
     let stream_result = if let Some(model) = &mut cohere {
-        run_cohere(&inbox, model, dictation, &mut publish)
+        let draft_interval = if cohere_variant == Some(CohereModel::Full) {
+            SAMPLE_RATE * 3
+        } else {
+            SAMPLE_RATE * 3 / 2
+        };
+        run_cohere(&inbox, model, draft_interval, dictation, &mut publish)
     } else if let Some(recognizer) = nemotron {
         (|| {
             let mut stream = None;
@@ -612,10 +634,10 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
 fn run_cohere(
     inbox: &AudioInbox,
     model: &mut CohereRecognizer,
+    draft_interval: usize,
     dictation: bool,
     publish: &mut impl FnMut(u64, &str, bool, f64, Option<f64>) -> Result<(), String>,
 ) -> Result<(), String> {
-    const DRAFT_INTERVAL: usize = SAMPLE_RATE * 3 / 2;
     const MIN_AUDIO: usize = SAMPLE_RATE / 5;
     let mut samples = Vec::new();
     let mut decoded_samples = 0;
@@ -625,7 +647,7 @@ fn run_cohere(
         let started = Instant::now();
         if samples.len() >= MIN_AUDIO
             && (job.is_final && samples.len() > decoded_samples
-                || !dictation && samples.len() - decoded_samples >= DRAFT_INTERVAL)
+                || !dictation && samples.len() - decoded_samples >= draft_interval)
         {
             let text = model.transcribe(&samples)?;
             decoded_samples = samples.len();

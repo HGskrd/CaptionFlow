@@ -10,7 +10,7 @@ Linux x86_64: download the **[AppImage](https://github.com/HGskrd/CaptionFlow/re
 
 Choose your audio source, spoken language, and any number of translation targets in Settings. Each target has its own caption lane. Settings opens by default in windowed mode. In full screen, open it from the View menu. Stop interrupts processing, and model loading shows its current stage and elapsed time.
 
-In **Settings → Models → Speech**, choose **Cohere Transcribe 2 Nano** for on-device captions in 14 languages. Nano processes short audio chunks and updates captions as the phrase develops. Its first use requires a 335 MB model download plus the inference runtime. Translation with Nano uses Hy-MT2.
+In **Settings → Models → Speech**, choose **Cohere Transcribe 2 Nano** or **Cohere Transcribe 2** for on-device captions in 14 languages. Both update captions as the phrase develops. Nano downloads about 335 MB of weights, and the full 2B model downloads about 1.40 GB. The models share an inference runtime and use Hy-MT2 for translation.
 
 Choose **Start listening** to begin transcribing. **Copy transcript** copies the current session, including text that has scrolled off screen. After you stop, open **History** to read, copy, or delete a saved session. History is stored locally and is available after you quit and reopen CaptionFlow.
 

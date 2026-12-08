@@ -278,11 +278,14 @@ final class GPUIEngine: NSObject {
             speechOptions = [option(Preferences.nemotronSpeechModel, "Nemotron · streaming · CPU")]
         } else {
             speechOptions += state.models.filter { $0.kind == .speech }.map { option($0.path, "Local · " + $0.name) }
-            if !speechOptions.contains(where: { $0["value"] as? String == p.speechModel }) && !p.usesCohereNano {
+            if !speechOptions.contains(where: { $0["value"] as? String == p.speechModel }) && !p.usesCohere {
                 speechOptions.append(option(p.speechModel, URL(fileURLWithPath: p.speechModel).lastPathComponent + " (saved)"))
             }
         }
-        speechOptions.insert(option(Preferences.cohereNanoSpeechModel, "Cohere Transcribe 2 Nano · 450M"), at: 1)
+        speechOptions.insert(contentsOf: [
+            option(Preferences.cohereNanoSpeechModel, "Cohere Transcribe 2 Nano · 450M"),
+            option(Preferences.cohereFullSpeechModel, "Cohere Transcribe 2 · 2B")
+        ], at: 1)
         var translationOptions = [option(Preferences.hyMT2GGUFTranslationModel, "Hy-MT2 1.8B · GGUF · native"), option(Preferences.hyMT2TranslationModel, "Hy-MT2 1.8B · 4-bit"), option(Preferences.qwen35TwoBTranslationModel, "Qwen 3.5 2B · 4-bit"), option(Preferences.qwen35TranslationModel, "Qwen 3.5 0.8B · 4-bit"), option(Preferences.qwen25TranslationModel, "Qwen 2.5 1.5B · 4-bit")]
         if !Preferences.supportsMLX { translationOptions = [option(p.effectiveTranslationModel, "Hy-MT2 · GGUF · CPU")] }
         translationOptions += state.models.filter { $0.kind == .translation }.map { option($0.path, "Local · " + $0.name) }
@@ -293,17 +296,18 @@ final class GPUIEngine: NSObject {
                 field("select", "voxtralDelayMS", p.effectiveVoxtralDualDelay ? "Draft delay" : "Recognition delay", p.effectiveVoxtralDelayMS, options: Preferences.voxtralDelays.filter { !p.effectiveVoxtralDualDelay || $0 < 2400 }.map { option($0, "\($0) ms") }, disabled: locked)]
             if p.effectiveVoxtralDualDelay { modelFields.append(field("select", "voxtralCorrectionDelayMS", "Correction delay", p.effectiveVoxtralCorrectionDelayMS, options: Preferences.voxtralDelays.filter { $0 > p.effectiveVoxtralDelayMS }.map { option($0, "\($0) ms") }, disabled: locked)) }
         }
-        if p.usesCohereNano {
+        if p.usesCohere {
             translationOptions = [option(Preferences.hyMT2GGUFTranslationModel, "Hy-MT2 1.8B · GGUF · native")]
         }
-        modelFields.append(field("select", "translationModel", "Translation", p.effectiveTranslationModel, options: translationOptions, disabled: locked || !Preferences.supportsMLX || p.usesCohereNano))
+        modelFields.append(field("select", "translationModel", "Translation", p.effectiveTranslationModel, options: translationOptions, disabled: locked || !Preferences.supportsMLX || p.usesCohere))
         // Speaker detection only exists for the Nemotron engine.
         if p.effectiveSpeechModel == Preferences.nemotronSpeechModel {
             modelFields.append(field("toggle", "speakerDetection", "Speaker detection", p.diarizationModel != nil, disabled: locked))
         }
+        let cohereDownload = p.effectiveSpeechModel == Preferences.cohereFullSpeechModel ? "1.40 GB" : "335 MB"
         let models = [
-            section("Models", modelFields, note: p.usesCohereNano
-                ? "Cohere supports 14 spoken languages. Its first use downloads about 335 MB of model weights."
+            section("Models", modelFields, note: p.usesCohere
+                ? "Cohere supports 14 spoken languages. Its first use downloads about \(cohereDownload) of model weights."
                 : "Models download automatically the first time you use them."),
             // Folders are optional: only for models you already have on disk.
             section("Your own models", p.roots.map { field("root", $0, URL(fileURLWithPath: $0).lastPathComponent, $0, disabled: locked) }

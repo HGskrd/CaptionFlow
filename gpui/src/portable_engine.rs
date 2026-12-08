@@ -10,7 +10,8 @@
 use crate::{
     document::{LIVE, LiveEvent, PresentationMode},
     history::{Event as HistoryEvent, HISTORY},
-    paths, runtime_assets,
+    paths,
+    runtime_assets::{self, CohereModel},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
@@ -213,7 +214,7 @@ impl EngineState {
             return false;
         };
         if self.cohere_only
-            && (cfg.get("speech_backend").and_then(Value::as_str) != Some(runtime_assets::COHERE_IDENTITY)
+            && (cfg.get("speech_backend").and_then(Value::as_str) != Some(CohereModel::Nano.identity())
                 || cfg.get("speech_model").and_then(Value::as_str).is_none()
                 || cfg.get("native_sdk").and_then(Value::as_str).is_none())
         {
@@ -497,11 +498,11 @@ impl EngineState {
         } else {
             self.targets.join(", ")
         };
-        let cohere = self.speech == runtime_assets::COHERE_IDENTITY;
+        let cohere = CohereModel::from_identity(&self.speech);
         let mut spoken_languages = vec![
             ("French", "French"), ("English", "English"), ("Auto", "Auto"),
         ];
-        if cohere {
+        if cohere.is_some() {
             spoken_languages.extend(COHERE_LANGUAGES.iter().map(|(name, _)| (*name, *name)));
         }
         let source_language = if spoken_languages
@@ -575,11 +576,13 @@ impl EngineState {
         };
 
         let mut speech_choices = vec![("nemotron", "Nemotron 3.5 · 0.6B · streaming")];
-        if !self.offline_only || cohere || runtime_assets::has_local_cohere_assets(&self.search_roots()) {
-            speech_choices.push((
-                runtime_assets::COHERE_IDENTITY,
-                "Cohere Transcribe 2 Nano · 450M",
-            ));
+        let roots = self.search_roots();
+        for model in CohereModel::ALL {
+            if !self.offline_only || cohere == Some(model)
+                || runtime_assets::has_local_cohere_assets(&roots, model)
+            {
+                speech_choices.push((model.identity(), model.label()));
+            }
         }
         if !cfg!(target_os = "linux") && !self.offline_only {
             speech_choices.push(("phonon", "Phonon 2.5 · compact · CPU chunks"));
@@ -1005,7 +1008,7 @@ impl PortableEngine {
             explicit_backend,
             languages,
             backend: if cohere_only { "CPU".into() } else { backend },
-            speech: if cohere_only { runtime_assets::COHERE_IDENTITY.into() } else { speech },
+            speech: if cohere_only { CohereModel::Nano.identity().into() } else { speech },
             input,
             source_language,
             display_mode: if cohere_only { "Original".into() } else { display_mode },
@@ -1165,7 +1168,7 @@ impl PortableEngine {
                     let lang_code = match s.source_language.as_str() {
                         "French" => "fr",
                         "English" => "en",
-                        name if s.speech == runtime_assets::COHERE_IDENTITY => COHERE_LANGUAGES
+                        name if CohereModel::from_identity(&s.speech).is_some() => COHERE_LANGUAGES
                             .iter()
                             .find(|(language, _)| *language == name)
                             .map_or("auto", |(_, code)| *code),
@@ -1493,7 +1496,7 @@ impl Drop for PortableEngine {
 
 fn spawn_worker(root: &Path, cfg: &Value) -> Result<(Child, bool), String> {
     let speech_backend = cfg["speech_backend"].as_str();
-    let cohere = speech_backend == Some(runtime_assets::COHERE_IDENTITY);
+    let cohere = speech_backend.and_then(CohereModel::from_identity).is_some();
     let native_speech = cohere || speech_backend == Some("nemo");
     let targets_empty = cfg
         .get("targets")
@@ -1505,7 +1508,7 @@ fn spawn_worker(root: &Path, cfg: &Value) -> Result<(Child, bool), String> {
     let (mut cmd, native) = if can_native && let Some(worker) = find_native_worker(root) {
         (Command::new(worker), true)
     } else if cohere {
-        return Err("Cohere Transcribe 2 Nano requires the native CaptionFlow worker.".into());
+        return Err("Cohere Transcribe 2 requires the native CaptionFlow worker.".into());
     } else {
         let python = find_python(root)
             .ok_or_else(|| "Python runtime not found for fallback speech worker.".to_owned())?;
@@ -1808,9 +1811,9 @@ fn run_setup_job(
     cancelled: Arc<AtomicBool>,
     auto: bool,
 ) {
-    let cohere = speech == runtime_assets::COHERE_IDENTITY;
+    let cohere = CohereModel::from_identity(&speech);
     let cohere_only = state.lock().unwrap().cohere_only;
-    let result: Result<Option<String>, String> = if speech == "nemotron" || cohere {
+    let result: Result<Option<String>, String> = if speech == "nemotron" || cohere.is_some() {
         // Pure-Rust native runtime & model verification/installation (zero Python).
         (|| {
             let bundled_data = root.join("portable/data");
@@ -1827,9 +1830,9 @@ fn run_setup_job(
                 s.dirty = true;
             };
             let run_for = |candidate: &str| -> Result<(), String> {
-                let cfg = if cohere {
+                let cfg = if let Some(model) = cohere {
                     let mut cfg = runtime_assets::install_cohere(
-                        asset_root, candidate, allow_network && !cohere_only, &cancelled, &progress,
+                        asset_root, model, candidate, allow_network && !cohere_only, &cancelled, &progress,
                     )?;
                     cfg["cache_dir"] = json!(data.join("models"));
                     let worker =
@@ -2006,9 +2009,22 @@ mod tests {
         assert_eq!(initial["active"], false);
         assert_eq!(initial["shutdownComplete"], false);
 
+        let speech = initial["sections"][2][0]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "speech")
+            .unwrap();
+        let models = speech["options"].as_array().unwrap();
+        for model in CohereModel::ALL {
+            assert!(models.iter().any(|option| option["value"] == model.identity()));
+        }
+        engine.command(json!({"type": "set", "key": "speech", "value": CohereModel::Full.identity()}));
+
         engine.command(json!({"type": "set", "key": "fontSize", "value": 64}));
         engine.command(json!({"type": "set", "key": "targets", "value": ["French", "German"]}));
         let updated = engine.poll().unwrap();
+        assert_eq!(updated["preferences"]["speech"], CohereModel::Full.identity());
         assert_eq!(updated["preferences"]["fontSize"], 64.0);
         assert_eq!(updated["preferences"]["targets"], json!(["French", "German"]));
 
@@ -2047,7 +2063,7 @@ mod tests {
         let snapshot = engine.poll().unwrap();
         assert_eq!(snapshot["offlineOnly"], true);
         assert_eq!(snapshot["online"], false);
-        assert_eq!(snapshot["preferences"]["speech"], runtime_assets::COHERE_IDENTITY);
+        assert_eq!(snapshot["preferences"]["speech"], CohereModel::Nano.identity());
         assert_eq!(snapshot["preferences"]["backend"], "CPU");
         assert_eq!(snapshot["preferences"]["displayMode"], "Original");
         assert_eq!(snapshot["preferences"]["targets"], json!([]));

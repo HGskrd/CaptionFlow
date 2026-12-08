@@ -41,15 +41,62 @@ pub const HY_MT2_MODEL: ModelSpec = ModelSpec {
     sha256: "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
 };
 
-pub const COHERE_MODEL_ID: &str = "CohereLabs/cohere-transcribe-2.0-nano";
-pub const COHERE_IDENTITY: &str = "cohere-nano";
 pub const COHERE_VERSION: &str = "0.6.0";
-const COHERE_MODEL: ModelSpec = ModelSpec {
-    repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
-    revision: "e964315c3683c5c767418452ccce0819f455ac11",
-    file: "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
-    sha256: "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
-};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CohereModel {
+    Nano,
+    Full,
+}
+
+impl CohereModel {
+    pub const ALL: [Self; 2] = [Self::Nano, Self::Full];
+
+    pub fn from_identity(identity: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|model| model.identity() == identity)
+    }
+
+    pub fn from_repo(repo: &str) -> Option<Self> {
+        match repo {
+            "CohereLabs/cohere-transcribe-2.0-nano" => Some(Self::Nano),
+            "CohereLabs/cohere-transcribe-2.0" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub fn identity(self) -> &'static str {
+        match self {
+            Self::Nano => "cohere-nano",
+            Self::Full => "cohere-full",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nano => "Cohere Transcribe 2 Nano · 450M",
+            Self::Full => "Cohere Transcribe 2 · 2B",
+        }
+    }
+
+    fn weights(self) -> &'static ModelSpec {
+        match self {
+            Self::Nano => &ModelSpec {
+                repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+                revision: "e964315c3683c5c767418452ccce0819f455ac11",
+                file: "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+                sha256: "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+            },
+            Self::Full => &ModelSpec {
+                repo: "handy-computer/cohere-transcribe-2.0-gguf",
+                revision: "c5ee570b152bafdede71a08da15a10526d889209",
+                file: "cohere-transcribe-2.0-Q4_K_M.gguf",
+                sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+            },
+        }
+    }
+}
 
 fn cohere_archive() -> (&'static str, &'static str) {
     match platform_key() {
@@ -72,14 +119,14 @@ fn cohere_archive() -> (&'static str, &'static str) {
     }
 }
 
-pub fn has_local_cohere_assets(roots: &[PathBuf]) -> bool {
+pub fn has_local_cohere_assets(roots: &[PathBuf], model: CohereModel) -> bool {
     let (platform, _) = cohere_archive();
     let archive = format!("transcribe-native-{COHERE_VERSION}-{platform}.tar.gz");
     roots.iter().any(|root| {
         root.join("downloads").join(&archive).is_file() || cohere_library(root, platform).is_file()
     }) && roots
         .iter()
-        .any(|root| root.join("models").join(COHERE_MODEL.file).is_file())
+        .any(|root| root.join("models").join(model.weights().file).is_file())
 }
 
 fn cohere_library(root: &Path, platform: &str) -> PathBuf {
@@ -727,6 +774,7 @@ pub fn install_nemotron(
 
 pub fn install_cohere(
     root: &Path,
+    variant: CohereModel,
     backend: &str,
     allow_network: bool,
     cancelled: &AtomicBool,
@@ -761,21 +809,22 @@ pub fn install_cohere(
             "The verified Cohere runtime archive contains no library for this platform.".into(),
         );
     }
+    let weights = variant.weights();
     let model = download_verified(
         &format!(
             "https://huggingface.co/{}/resolve/{}/{}",
-            COHERE_MODEL.repo, COHERE_MODEL.revision, COHERE_MODEL.file
+            weights.repo, weights.revision, weights.file
         ),
-        &root.join("models").join(COHERE_MODEL.file),
-        COHERE_MODEL.sha256,
+        &root.join("models").join(weights.file),
+        weights.sha256,
         allow_network,
         cancelled,
         progress,
     )?;
     Ok(json!({
         "type": "configure",
-        "speech_backend": COHERE_IDENTITY,
-        "speech_identity": COHERE_IDENTITY,
+        "speech_backend": variant.identity(),
+        "speech_identity": variant.identity(),
         "native_backend": backend,
         "native_sdk": library,
         "speech_model": model,

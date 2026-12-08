@@ -126,22 +126,24 @@ final class WorkerBridgeTests: XCTestCase {
 
     func testCohereUsesNativeWorkerAndPreservesSavedModelPreferences() throws {
         var preferences = Preferences()
-        preferences.speechModel = Preferences.cohereNanoSpeechModel
         preferences.sourceLanguage = "ru"
         preferences.translationModel = Preferences.qwen25TranslationModel
 
-        let configuration: [String: Any] = [
-            "speech_model": preferences.effectiveSpeechModel,
-            "translation_model": preferences.effectiveTranslationModel,
-            "source_language": preferences.effectiveSourceLanguage,
-            "targets": ["French"],
-            "allow_downloads": false,
-        ]
-        let resolved = try XCTUnwrap(WorkerBridge.resolveNativeConfiguration(configuration))
-        XCTAssertEqual(resolved["speech_model"] as? String, Preferences.cohereNanoSpeechModel)
-        XCTAssertEqual(resolved["translation_model"] as? String, Preferences.hyMT2GGUFTranslationModel)
-        XCTAssertEqual(resolved["source_language"] as? String, "auto")
-        XCTAssertEqual(resolved["allow_downloads"] as? Bool, false)
+        for model in Preferences.cohereSpeechModels {
+            preferences.speechModel = model
+            let configuration: [String: Any] = [
+                "speech_model": preferences.effectiveSpeechModel,
+                "translation_model": preferences.effectiveTranslationModel,
+                "source_language": preferences.effectiveSourceLanguage,
+                "targets": ["French"],
+                "allow_downloads": false,
+            ]
+            let resolved = try XCTUnwrap(WorkerBridge.resolveNativeConfiguration(configuration))
+            XCTAssertEqual(resolved["speech_model"] as? String, model)
+            XCTAssertEqual(resolved["translation_model"] as? String, Preferences.hyMT2GGUFTranslationModel)
+            XCTAssertEqual(resolved["source_language"] as? String, "auto")
+            XCTAssertEqual(resolved["allow_downloads"] as? Bool, false)
+        }
 
         preferences.speechModel = Preferences.whisperSmallSpeechModel
         XCTAssertEqual(preferences.effectiveSourceLanguage, "ru")

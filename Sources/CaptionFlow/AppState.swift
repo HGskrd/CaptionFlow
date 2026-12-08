@@ -79,7 +79,11 @@ final class AppState: ObservableObject {
         return config["model_type"] as? String == "voxtral_realtime"
     }
     var speechModelNote: String {
-        if preferences.usesCohereNano { return "Cohere Transcribe 2 Nano · 450M · 14 languages · live audio chunks" }
+        if preferences.usesCohere {
+            let model = preferences.effectiveSpeechModel == Preferences.cohereFullSpeechModel
+                ? "Cohere Transcribe 2 · 2B" : "Cohere Transcribe 2 Nano · 450M"
+            return model + " · 14 languages · live audio chunks"
+        }
         if !Preferences.supportsMLX { return "Nemotron streaming · CPU" }
         switch preferences.speechModel {
         case Preferences.whisperSmallSpeechModel: return "Whisper Small · multilingual · balanced"
@@ -154,8 +158,8 @@ final class AppState: ObservableObject {
             error = "Allow \(appName) in System Settings → Privacy & Security → Screen & System Audio Recording. If its switch is already enabled for an older build, remove and add only the \(appName) entry, then quit and reopen it."
             return
         }
-        if preferences.usesCohereNano && !canUseNativeWorker {
-            error = "Cohere Transcribe 2 Nano requires the native CaptionFlow worker."
+        if preferences.usesCohere && !canUseNativeWorker {
+            error = "Cohere Transcribe 2 requires the native CaptionFlow worker."
             return
         }
         guard installed || canUseNativeWorker else { install { [weak self] in self?.start(file: file) }; return }

@@ -40,7 +40,8 @@ def validate(directory, notes, version):
     missing = [path.name for path in assets if not path.is_file() or path.stat().st_size == 0]
     if missing:
         raise ValueError('Missing or empty release assets: ' + ', '.join(missing))
-    if len(notes.split())>100 or len(notes)>1000:
+    notes_text = re.sub(r'\[([^\]\n]+)\]\(https?://[^\s)]+\)', r'\1', notes)
+    if len(notes_text.split()) > 100 or len(notes_text) > 1000:
         raise ValueError('Release notes must stay under 100 words and 1,000 characters')
     if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip():
         raise ValueError('Commit all release changes before publishing')

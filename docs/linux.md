@@ -16,7 +16,7 @@ chmod +x CaptionFlow-Linux-x86_64.AppImage
 ./CaptionFlow-Linux-x86_64.AppImage
 ```
 
-The AppImage bundles Python, Qt, fallback fonts, audio libraries and the CPU and
+The Light AppImage bundles Python, Qt, fallback fonts, audio libraries and the CPU and
 Vulkan inference runtimes. It needs a glibc 2.39 or newer x86_64 desktop with X11 or
 Wayland, a Vulkan driver (software Vulkan works for the interface), and a
 PulseAudio or PipeWire-Pulse session for live capture. If FUSE is unavailable,
@@ -26,9 +26,15 @@ Model weights are installed during model setup. Supply the pinned GGUF files
 locally if you need to set up models without a network connection. Replace the
 AppImage to update. Preferences and models stay in the user data directory.
 
-## Install using pacman
+For fully offline transcription, run **CaptionFlow-Linux-x86_64-Offline.AppImage**
+the same way. It includes Cohere Transcribe 2 Nano and its CPU runtime. No model
+setup, Python, or network access is required. This edition uses the same desktop
+and audio services, and keeps its settings and history under
+`${XDG_DATA_HOME:-~/.local/share}/captionflow-offline`.
 
-Download **PKGBUILD** from [GitHub Releases](https://github.com/HGskrd/CaptionFlow/releases/latest)
+## Install the 0.4.9 pacman package
+
+Download **PKGBUILD** from [Release 0.4.9](https://github.com/HGskrd/CaptionFlow/releases/tag/v0.4.9)
 into an empty directory, inspect it, and run as your normal user:
 
 ```sh
@@ -68,7 +74,8 @@ been submitted to the AUR.
 
 ## Portable alternative
 
-The existing `CaptionFlow-Linux-x86_64.tar.gz` remains available. Extract it to a
+The existing `CaptionFlow-Linux-x86_64.tar.gz` is available from the 0.4.9 release
+or the Arch build workflow. Extract it to a
 permanent folder and run `./setup-arch.sh`, then `./start-captionflow.sh`. This
 alternative uses a private Python environment and the bundled wheels. Offline
 portable setup is `./setup-arch.sh --skip-system-packages --offline` after system
@@ -123,14 +130,14 @@ From a Linux source checkout, build GPUI with Rust 1.98.0 and run
 Python environment. The target Python minor version must match the bundled wheels
 for offline setup. See the workflow for the complete build dependencies.
 
-The same Linux workflow builds `CaptionFlow-Linux-x86_64.AppImage` on Ubuntu
-24.04 with `python3 scripts/build-linux.py --appimage` after building GPUI.
-It launches the AppImage in a clean, offline Ubuntu desktop test container
-and checks caption preview, shutdown, audio library loading, and both
-inference runtime variants before uploading the asset.
+The same Linux workflow builds the Light AppImage on Ubuntu 24.04 with
+`python3 scripts/build-linux.py --appimage` and the Offline AppImage with
+`python3 scripts/build-linux.py --appimage --offline`. It launches both in
+clean Ubuntu desktop test containers with networking disabled. Offline acceptance
+also verifies a real bundled-model transcription.
 
 The **Arch pacman package** workflow separately builds this PKGBUILD as a normal
 user, installs the resulting package with pacman, checks its files and desktop
 entry, launches the installed GPUI app with Arch's Python/Qt packages, and removes
 the package while retaining user data. It publishes the verified `.pkg.tar.zst`
-and recipe as CI artifacts for the release.
+and recipe as CI artifacts.

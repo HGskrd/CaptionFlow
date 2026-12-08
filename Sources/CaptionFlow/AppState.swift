@@ -116,6 +116,7 @@ final class AppState: ObservableObject {
     /// Sets up the speech engine. It is a download, not data sharing, so the
     /// sharing choice does not block it.
     func install(then completion: (() -> Void)? = nil) {
+        guard WorkerBridge.offlineAssets == nil else { return }
         guard !installing else { return }
         installing = true; error = nil; phase = "Setting up CaptionFlow (first run only)…"
         Task {
@@ -138,8 +139,8 @@ final class AppState: ObservableObject {
             "type": "configure", "speech_model": preferences.effectiveSpeechModel,
             "diarization_model": preferences.diarizationModel ?? "",
             "translation_model": preferences.effectiveTranslationModel, "targets": preferences.displayMode == .original ? [] : preferences.targets,
-            "source_language": preferences.effectiveSourceLanguage, "allow_downloads": preferences.allowDownloads,
-            "cache_dir": WorkerBridge.support.appendingPathComponent("models").path,
+            "source_language": preferences.effectiveSourceLanguage, "allow_downloads": WorkerBridge.offlineAssets == nil && preferences.allowDownloads,
+            "cache_dir": WorkerBridge.modelCache.path,
             "silence_threshold": preferences.silenceThreshold,
             "voxtral_dual_delay": preferences.effectiveVoxtralDualDelay,
             "voxtral_delay_ms": preferences.effectiveVoxtralDelayMS,

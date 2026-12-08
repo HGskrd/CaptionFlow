@@ -10,7 +10,7 @@ final class CommunitySupport: ObservableObject {
     static let version = ReleaseInfo.current.version
     static let releaseSequence = ReleaseInfo.current.sequence
     static let publicKey = "yTp27s/gWvh5/qBk/I6/IcszfL0oPFANbj1ffM+QDiQ="
-    @Published var enabled = UserDefaults.standard.bool(forKey: "communityConsent")
+    @Published var enabled = WorkerBridge.offlineAssets == nil && UserDefaults.standard.bool(forKey: "communityConsent")
     @Published var update: [String: Any]?
     @Published var status = ""
     private var session = URLSession(configuration: .ephemeral)
@@ -20,13 +20,14 @@ final class CommunitySupport: ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: "communityToken") }
     }
     func choose(_ value: Bool) {
+        guard WorkerBridge.offlineAssets == nil else { return }
         status = ""
         enabled = value; UserDefaults.standard.set(value, forKey: "communityConsent")
         if value { Task { await sync() } }
         else { update = nil; session.invalidateAndCancel(); session = URLSession(configuration: .ephemeral) }
     }
     func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, retryAuthentication: Bool = true) async throws -> Data {
-        guard enabled else { throw URLError(.notConnectedToInternet) }
+        guard enabled, WorkerBridge.offlineAssets == nil else { throw URLError(.notConnectedToInternet) }
         var request = URLRequest(url: Self.base.appendingPathComponent(path))
         request.httpMethod = method; request.timeoutInterval = 15
         request.setValue("CaptionFlow/\(Self.version)", forHTTPHeaderField: "User-Agent")

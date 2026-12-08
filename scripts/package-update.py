@@ -21,6 +21,10 @@ def sha(path):
 def package(root, target, output, key):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     root = root.resolve()
+    if any((root / marker).is_file() for marker in (
+        'portable/data/offline-only.json', 'Contents/Resources/offline/offline-only.json'
+    )):
+        raise ValueError('Component updates are only published for the light edition')
     metadata = root / ('Sources/CaptionFlow/Resources/worker/release.json' if target.startswith('windows') else 'Contents/Resources/worker/release.json')
     release = json.loads(metadata.read_text())
     components = {}

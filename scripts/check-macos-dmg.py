@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -16,9 +17,13 @@ from ds_store import DSStore
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('image', type=Path)
 parser.add_argument('--arch', choices=['arm64', 'x86_64'], required=True)
-parser.add_argument('--cache', type=Path, required=True)
+parser.add_argument('--cache', type=Path, help='Cache of test models for the light edition')
+parser.add_argument('--offline', action='store_true', help='Verify the bundled Cohere edition')
 parser.add_argument('--output', type=Path, required=True)
 args = parser.parse_args()
+if not args.offline and args.cache is None:
+    parser.error('--cache is required for the light edition')
+bundle = 'CaptionFlow Offline.app' if args.offline else 'CaptionFlow.app'
 environment = dict(os.environ, PATH='/usr/bin:/bin:/usr/sbin:/sbin', PYTHONDONTWRITEBYTECODE='1',
                    PYTHONNOUSERSITE='1', HF_HUB_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1', HF_HUB_DISABLE_XET='1')
 for key in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH'):
@@ -31,25 +36,45 @@ with tempfile.TemporaryDirectory(prefix=f'captionflow-install-{args.arch}-') as 
     subprocess.run(['hdiutil', 'attach', str(args.image.resolve()), '-readonly', '-nobrowse', '-noautoopen',
                     '-mountpoint', str(mount)], check=True, stdout=subprocess.DEVNULL)
     try:
-        assert sorted(p.name for p in mount.iterdir() if not p.name.startswith('.')) == ['Applications', 'CaptionFlow.app']
+        assert sorted(p.name for p in mount.iterdir() if not p.name.startswith('.')) == ['Applications', bundle]
         assert os.readlink(mount/'Applications') == '/Applications'
         with DSStore.open(str(mount/'.DS_Store'), 'r') as store:
             locations = {record.filename: record.value for record in store if record.code == b'Iloc'}
-        assert locations['CaptionFlow.app'] == (160, 192), locations
+        assert locations[bundle] == (160, 192), locations
         assert locations['Applications'] == (440, 192), locations
-        app = root/'Applications/CaptionFlow.app'
+        app = root/'Applications'/bundle
         app.parent.mkdir()
-        subprocess.run(['ditto', str(mount/'CaptionFlow.app'), str(app)], check=True)
+        subprocess.run(['ditto', str(mount/bundle), str(app)], check=True)
     finally:
         subprocess.run(['hdiutil', 'detach', str(mount)], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
     subprocess.run(['/Library/Developer/CommandLineTools/usr/bin/lipo', str(app/'Contents/MacOS/CaptionFlowGPUI'),
                     '-verify_arch', args.arch], check=True)
     info = plistlib.loads((app/'Contents/Info.plist').read_bytes())
-    expected_minimum = '26.0' if args.arch == 'arm64' else '14.0'
+    expected_minimum = '26.0' if args.arch == 'arm64' and not args.offline else '14.0'
     assert info['LSMinimumSystemVersion'] == expected_minimum, info
     assert (app/'Contents/Resources/CaptionFlow.icns').is_file()
     python = app/'Contents/Resources/python/bin/python3'
+    if args.offline:
+        assert info['CFBundleIdentifier'] == 'dev.captionflow.gpui.offline'
+        assert not python.parent.parent.exists()
+        root_dir = Path(__file__).resolve().parents[1]
+        transcript = subprocess.check_output([
+            sys.executable, str(root_dir/'scripts/check-offline-transcription.py'),
+            '--worker', str(app/'Contents/MacOS/CaptionFlowWorker'),
+            '--assets', str(app/'Contents/Resources/offline'),
+            '--fixture', str(root_dir/'docs/fixtures/fr-synthetic.wav'),
+            '--backend', 'metal' if args.arch == 'arm64' else 'cpu',
+        ], env=environment, text=True).strip()
+        subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
+        report = {'architecture': args.arch, 'version': info['CFBundleShortVersionString'],
+                  'minimum_macos': expected_minimum, 'dmg_verified': True,
+                  'finder_layout_verified': True, 'relocated_signature_verified': True,
+                  'network_blocked': True, 'external_python_required': False, 'source': transcript}
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False)+'\n')
+        print(json.dumps(report, ensure_ascii=False))
+        raise SystemExit(0)
     environment['SSL_CERT_FILE'] = str(app/'Contents/Resources/python/lib/python3.11/site-packages/certifi/cacert.pem')
     imports = 'import numpy, huggingface_hub, ssl; assert ssl.create_default_context().get_ca_certs()'
     if args.arch == 'arm64':

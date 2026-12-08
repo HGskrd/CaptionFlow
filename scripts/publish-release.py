@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Publish one complete platform release after packaging and verification.
 
-Run without --publish for a read-only preflight. Installers must be built from
-this checkout; attach the installers, Linux AppImage and archive, Arch package,
-PKGBUILD and their checksum file.
+Run without --publish to check the release matrix and generate SHA256SUMS.txt.
+The light and offline editions must all be built from this checkout.
 """
 import argparse
 import hashlib
@@ -13,41 +12,65 @@ import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 REPO='HGskrd/CaptionFlow'
+RELEASE_ASSETS = (
+    'CaptionFlow-Setup-Light-x64.exe',
+    'CaptionFlow-Setup-Cohere-Offline-x64.exe',
+    'CaptionFlow-macOS-arm64.dmg',
+    'CaptionFlow-macOS-arm64-Offline.dmg',
+    'CaptionFlow-macOS-x86_64.dmg',
+    'CaptionFlow-macOS-x86_64-Offline.dmg',
+    'CaptionFlow-Linux-x86_64.AppImage',
+    'CaptionFlow-Linux-x86_64-Offline.AppImage',
+)
 
 
-def validate(directory, version, notes):
-    names = [
-        'CaptionFlow-Setup.exe', 'CaptionFlow-Setup-All-in-One.exe', 'CaptionFlow-Windows-x64.zip',
-        'CaptionFlow-macOS-arm64.dmg', 'CaptionFlow-macOS-x86_64.dmg',
-        'CaptionFlow-Linux-x86_64.tar.gz', 'CaptionFlow-Linux-x86_64.AppImage',
-    ]
-    arch_packages = list(directory.glob(f'captionflow-bin-{version}-*-x86_64.pkg.tar.zst'))
-    if len(arch_packages) != 1:
-        raise ValueError('A release requires exactly one matching Arch pacman package')
-    names += ['PKGBUILD', arch_packages[0].name]
-    if any(not (directory/name).is_file() or (directory/name).stat().st_size==0 for name in names):
-        raise ValueError('A release requires all platform installers, the Linux AppImage and archive, Arch package and PKGBUILD')
+def validate(directory, notes):
+    assets = [directory / name for name in RELEASE_ASSETS]
+    missing = [path.name for path in assets if not path.is_file() or path.stat().st_size == 0]
+    if missing:
+        raise ValueError('Missing or empty release assets: ' + ', '.join(missing))
     if len(notes.split())>100 or len(notes)>1000:
         raise ValueError('Release notes must stay under 100 words and 1,000 characters')
     if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip():
         raise ValueError('Commit all release changes before publishing')
     lines=[]
-    for name in names:
-        with (directory/name).open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
-        lines.append(f'{digest}  {name}\n')
+    for path in assets:
+        with path.open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
+        lines.append(f'{digest}  {path.name}\n')
     checksums=directory/'SHA256SUMS.txt'; checksums.write_text(''.join(lines))
-    return [directory/name for name in names]+[checksums]
+    return assets + [checksums]
+
+
+def verify_uploaded_assets(checksums, assets):
+    expected = {}
+    for line in checksums.read_text().splitlines():
+        digest, name = line.split(maxsplit=1)
+        expected[name] = 'sha256:' + digest
+    if set(expected) != set(RELEASE_ASSETS):
+        raise ValueError('Checksums must cover both editions on every supported platform')
+    expected[checksums.name] = 'sha256:' + hashlib.sha256(checksums.read_bytes()).hexdigest()
+    uploaded = {item['name']: item['digest'] for item in assets if item['state'] == 'uploaded'}
+    if uploaded != expected or len(assets) != len(expected):
+        raise ValueError('Draft asset names or digests failed verification')
 
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory',type=Path)
-    parser.add_argument('--notes',type=Path,required=True)
-    parser.add_argument('--publish',action='store_true')
+    parser.add_argument('--notes',type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--publish',action='store_true')
+    modes.add_argument('--verify-uploaded',type=Path,help='Verify GitHub asset JSON against SHA256SUMS.txt')
     args=parser.parse_args()
+    if args.verify_uploaded:
+        verify_uploaded_assets(args.directory/'SHA256SUMS.txt', json.loads(args.verify_uploaded.read_text())['assets'])
+        print('Complete draft asset set verified')
+        raise SystemExit(0)
+    if args.notes is None:
+        parser.error('--notes is required for release preflight')
     version=json.loads((ROOT/'Sources/CaptionFlow/Resources/worker/release.json').read_text())['version']
     tag='v'+version
-    assets=validate(args.directory.resolve(),version,args.notes.read_text())
+    assets=validate(args.directory.resolve(),args.notes.read_text())
     print(f'{tag}: '+', '.join(path.name for path in assets))
     if args.publish:
         head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
@@ -58,6 +81,5 @@ if __name__ == '__main__':
                         '--notes-file',str(args.notes.resolve()),'--draft',*[str(path) for path in assets]],check=True)
         # A failed upload leaves a draft. A partial release never becomes latest.
         release=json.loads(subprocess.check_output(['gh','release','view',tag,'--repo',REPO,'--json','assets'],text=True))
-        if {item['name'] for item in release['assets']} != {path.name for path in assets}:
-            raise SystemExit('Draft asset set is incomplete; publication stopped')
+        verify_uploaded_assets(assets[-1], release['assets'])
         subprocess.run(['gh','release','edit',tag,'--repo',REPO,'--draft=false','--latest'],check=True)

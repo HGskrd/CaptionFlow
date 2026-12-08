@@ -2,15 +2,16 @@
 
 Private live captions and translation, with a GPUI interface.
 
-**[Windows portable ZIP](https://github.com/HGskrd/CaptionFlow/releases/latest/download/CaptionFlow-Windows-x64.zip)** · **[Windows normal](https://github.com/HGskrd/CaptionFlow/releases/latest/download/CaptionFlow-Setup.exe)** · **[Windows all-in-one](https://github.com/HGskrd/CaptionFlow/releases/latest/download/CaptionFlow-Setup-All-in-One.exe)** · **[Mac Apple Silicon](https://github.com/HGskrd/CaptionFlow/releases/latest/download/CaptionFlow-macOS-arm64.dmg)** · **[Mac Intel](https://github.com/HGskrd/CaptionFlow/releases/latest/download/CaptionFlow-macOS-x86_64.dmg)** · **[Linux x86_64 preview](https://github.com/HGskrd/CaptionFlow/releases/latest/download/CaptionFlow-Linux-x86_64.tar.gz)**
+Choose a build from [Releases](https://github.com/HGskrd/CaptionFlow/releases). The [release matrix](docs/releases.md) defines two editions for Windows, macOS, and Linux.
 
-Windows: choose the portable ZIP (extract anywhere, no installation or admin rights, keeps all data in `portable\data`), the small online installer, or the all-in-one installer with all code runtimes bundled. Model weights are separate (or bundled with `scripts/build-windows.py --offline-models`). See [Windows downloads](docs/windows-downloads.md). Mac: open the DMG and drag CaptionFlow to Applications. Python and inference runtimes are included. Apple Silicon requires macOS 26+; Intel requires macOS 14+. On Mac, missing models download when first needed. Sharing performance data and checking for updates are opt-in.
+- **Light** downloads model weights when first needed and offers the standard model and translation choices.
+- **Offline** bundles Cohere Transcribe 2 Nano for local transcription in 14 languages. It works without a network connection or a Python installation.
 
-Linux x86_64: download the **[AppImage](https://github.com/HGskrd/CaptionFlow/releases/latest/download/CaptionFlow-Linux-x86_64.AppImage)**, make it executable, and run it. Python, Qt, and the inference runtimes are bundled. Model weights download during setup. On Arch/EndeavourOS, you can also use the **[PKGBUILD](https://github.com/HGskrd/CaptionFlow/releases/latest/download/PKGBUILD)** or the prebuilt pacman package. See [Linux installation](docs/linux.md).
+Run the Windows x64 installer, drag the Mac app from its DMG into Applications, or make the Linux x86_64 AppImage executable and run it. Mac downloads are available for Apple Silicon and Intel.
 
 Choose your audio source, spoken language, and any number of translation targets in Settings. Each target has its own caption lane. Settings opens by default in windowed mode. In full screen, open it from the View menu. Stop interrupts processing, and model loading shows its current stage and elapsed time.
 
-In **Settings → Models → Speech**, choose **Cohere Transcribe 2 Nano** or **Cohere Transcribe 2** for on-device captions in 14 languages. Both update captions as the phrase develops. Nano downloads about 335 MB of weights, and the full 2B model downloads about 1.40 GB. The models share an inference runtime and use Hy-MT2 for translation.
+In Light, **Settings → Models → Speech** offers **Cohere Transcribe 2 Nano** and **Cohere Transcribe 2** for on-device captions in 14 languages. Both update captions as the phrase develops. Nano downloads about 335 MB of weights, and the full 2B model downloads about 1.40 GB. The models share an inference runtime and use Hy-MT2 for translation.
 
 Choose **Start listening** to begin transcribing. **Copy transcript** copies the current session, including text that has scrolled off screen. After you stop, open **History** to read, copy, or delete a saved session. History is stored locally and is available after you quit and reopen CaptionFlow.
 

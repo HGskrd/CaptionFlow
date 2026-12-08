@@ -13,6 +13,8 @@ on:
       - 'uv.lock'
       - 'scripts/build-linux.py'
       - 'scripts/linux_appimage.py'
+      - 'scripts/offline_assets.py'
+      - 'scripts/check-offline-transcription.py'
       - 'scripts/check-linux-appimage.sh'
       - 'scripts/build-audio.py'
       - 'scripts/run-linux.py'
@@ -139,11 +141,12 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/appimage-build"
           "$RUNNER_TEMP/appimage-build/bin/pip" install uv==0.8.15
           echo "$RUNNER_TEMP/appimage-build/bin" >> "$GITHUB_PATH"
-      - name: Build GPUI and package the standalone AppImage
+      - name: Build GPUI and package both AppImage editions
         run: |
           rustup toolchain install 1.98.0 --profile minimal
           cargo +1.98.0 build --manifest-path gpui/Cargo.toml --release --locked
           python scripts/build-linux.py --appimage
+          python scripts/build-linux.py --appimage --offline
       - name: Verify the AppImage offline on a clean desktop runtime
         run: |
           docker build --tag captionflow-appimage-smoke - <<'DOCKER'
@@ -157,9 +160,26 @@ jobs:
             -v "$PWD/dist/CaptionFlow-Linux-x86_64.AppImage:/app/CaptionFlow-Linux-x86_64.AppImage:ro" \
             -v "$PWD/scripts/check-linux-appimage.sh:/check.sh:ro" \
             captionflow-appimage-smoke bash /check.sh /app/CaptionFlow-Linux-x86_64.AppImage
+      - name: Verify the bundled transcription with networking disabled
+        run: |
+          docker build --tag captionflow-appimage-offline-smoke - <<'DOCKER'
+          FROM captionflow-appimage-smoke
+          USER root
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+            && rm -rf /var/lib/apt/lists/*
+          USER captionflow
+          DOCKER
+          docker run --rm --network none \
+            -v "$PWD/dist/CaptionFlow-Linux-x86_64-Offline.AppImage:/app/offline.AppImage:ro" \
+            -v "$PWD/scripts/check-linux-appimage.sh:/check.sh:ro" \
+            -v "$PWD/scripts/check-offline-transcription.py:/check-transcription.py:ro" \
+            -v "$PWD/docs/fixtures/fr-synthetic.wav:/speech.wav:ro" \
+            captionflow-appimage-offline-smoke bash /check.sh /app/offline.AppImage offline /check-transcription.py /speech.wav
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: CaptionFlow-Linux-AppImage-verified
-          path: dist/CaptionFlow-Linux-x86_64.AppImage
+          path: |
+            dist/CaptionFlow-Linux-x86_64.AppImage
+            dist/CaptionFlow-Linux-x86_64-Offline.AppImage
           compression-level: 0
           if-no-files-found: error

@@ -12,13 +12,13 @@ parser.add_argument('--output', type=Path, required=True)
 args = parser.parse_args()
 args.output.parent.mkdir(parents=True, exist_ok=True)
 label = 'Apple Silicon' if args.arch == 'arm64' else 'Intel'
-dmgbuild.build_dmg(str(args.output.resolve()), f'CaptionFlow {label}', settings={
+dmgbuild.build_dmg(str(args.output.resolve()), f'{args.app.stem} {label}', settings={
     'format': 'ULMO', 'filesystem': 'HFS+',
     'files': [str(args.app.resolve())], 'symlinks': {'Applications': '/Applications'},
     'background': str((args.art/f'installer-{args.arch}.png').resolve()),
     'badge_icon': str((args.art/'CaptionFlow.icns').resolve()),
     'window_rect': ((160, 120), (600, 380)), 'icon_size': 112, 'text_size': 14,
-    'icon_locations': {'CaptionFlow.app': (160, 192), 'Applications': (440, 192)},
+    'icon_locations': {args.app.name: (160, 192), 'Applications': (440, 192)},
     'default_view': 'icon-view',
     'show_status_bar': False, 'show_tab_view': False, 'show_toolbar': False,
     'show_pathbar': False, 'show_sidebar': False,

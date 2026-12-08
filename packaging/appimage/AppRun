@@ -2,13 +2,21 @@
 set -eu
 
 app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-data_dir=${CAPTIONFLOW_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/captionflow}
+edition=captionflow
+if [ -f "$app_dir/portable/data/offline-only.json" ]; then
+    edition=captionflow-offline
+fi
+data_dir=${CAPTIONFLOW_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/$edition}
 export TMPDIR="${XDG_RUNTIME_DIR:-$data_dir}/captionflow-tmp"
 mkdir -p -m 700 "$TMPDIR"
 
 export LD_LIBRARY_PATH="$app_dir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$app_dir/usr/etc/fonts.conf}"
-export CAPTIONFLOW_PYTHON="$app_dir/python/bin/python3"
+if [ -x "$app_dir/python/bin/python3" ]; then
+    export CAPTIONFLOW_PYTHON="$app_dir/python/bin/python3"
+else
+    unset CAPTIONFLOW_PYTHON
+fi
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 unset PYTHONHOME PYTHONPATH CAPTIONFLOW_SOURCE_ROOT
 exec "$app_dir/CaptionFlowGPUI" "$@"

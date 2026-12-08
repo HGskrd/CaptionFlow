@@ -52,6 +52,7 @@ def main():
     if supplied:
         sign_nested_runtime(app, supplied, runtime_only=runtime_only)
         if runtime_only: return
+        sign_nested_runtime(app / 'Contents/Resources/offline/runtimes', supplied, runtime_only=True)
         run('/usr/bin/codesign', '--force', '--sign', supplied, str(app))
         return
     keychain = Path.home() / 'Library/Keychains/login.keychain-db'
@@ -87,6 +88,7 @@ def main():
         if runtime_only:
             print("Verified persistent runtime signatures.")
             return
+        sign_nested_runtime(app / 'Contents/Resources/offline/runtimes', identity, keychain, runtime_only=True)
         run('/usr/bin/codesign', '--force', '--sign', identity, '--keychain', str(keychain), '--timestamp=none', str(app))
         run('/usr/bin/codesign', '--verify', '--strict', str(app))
         print('Signed with the persistent CaptionFlow development identity.')

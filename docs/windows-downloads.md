@@ -1,5 +1,10 @@
 # Windows downloads
 
+The [release matrix](releases.md) ships the standalone Light installer
+(`CaptionFlow-Setup-Light-x64.exe`) and the Cohere Offline installer. Light uses
+the verified all-in-one code payload described below and fetches weights as needed.
+The web bootstrapper remains available for compatibility builds.
+
 Both installers install the same complete CaptionFlow app and use the same
 Windows **Installed apps** uninstall entry.
 
@@ -47,6 +52,7 @@ The first launch verifies the bundled model locally. This edition provides
 transcription in 14 languages. Translation and online features are disabled,
 and the app keeps its settings and transcript history separate from CaptionFlow.
 
-Build it by running **Windows installer** with **cohere_offline** enabled.
-The `CaptionFlow-Windows-Cohere-Offline-x64` artifact contains the installer
-and the Windows acceptance results.
+The standard **Windows installer** run builds and verifies this edition.
+Enable **cohere_offline** for an offline-edition-only run. The
+`CaptionFlow-Windows-Cohere-Offline-x64` artifact contains the installer and
+Windows acceptance results.

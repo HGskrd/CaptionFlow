@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class GPUIEngine: NSObject {
     let state: AppState
+    private let offlineOnly = WorkerBridge.offlineAssets != nil
     private lazy var dictation = Dictation(state: state)
     private var colorKey = "foreground"
     private var quitting = false
@@ -24,13 +25,13 @@ final class GPUIEngine: NSObject {
     private var loadingSince = Date()
 
     override init() {
-        if UserDefaults.standard.data(forKey: "preferences") == nil,
+        if !offlineOnly, UserDefaults.standard.data(forKey: "preferences") == nil,
            let saved = UserDefaults.standard.persistentDomain(forName: "dev.captionflow.app")?["preferences"] as? Data {
             UserDefaults.standard.set(saved, forKey: "preferences")
         }
         // Earlier GPUI builds dropped display fields they did not know about.
         // Restore only missing fields from the installed app; preserve GPUI edits.
-        if let current = UserDefaults.standard.data(forKey: "preferences"),
+        if !offlineOnly, let current = UserDefaults.standard.data(forKey: "preferences"),
            let previous = UserDefaults.standard.persistentDomain(forName: "dev.captionflow.app")?["preferences"] as? Data,
            var value = try? JSONSerialization.jsonObject(with: current) as? [String: Any],
            let saved = try? JSONSerialization.jsonObject(with: previous) as? [String: Any] {
@@ -40,8 +41,15 @@ final class GPUIEngine: NSObject {
             if let data = try? JSONSerialization.data(withJSONObject: value) { UserDefaults.standard.set(data, forKey: "preferences") }
         }
         state = AppState()
-        // Missing models are always fetched; there is no setting for it here.
-        state.preferences.allowDownloads = true
+        var preferences = state.preferences
+        preferences.allowDownloads = !offlineOnly
+        if offlineOnly {
+            preferences.speechModel = Preferences.cohereNanoSpeechModel
+            preferences.displayMode = .original
+            preferences.targets = []
+            preferences.diarizationModel = nil
+        }
+        state.preferences = preferences
         super.init()
         state.objectWillChange.sink { [weak self] in self?.dirty = true }.store(in: &observers)
         state.community.objectWillChange.sink { [weak self] in self?.dirty = true }.store(in: &observers)
@@ -67,7 +75,7 @@ final class GPUIEngine: NSObject {
             Task { @MainActor in await self?.state.shutdown(); NSApp.terminate(nil) }
         }
         source.resume(); terminationSignal = source
-        state.scan()
+        if !offlineOnly { state.scan() }
         _ = dictation
     }
 
@@ -115,8 +123,8 @@ final class GPUIEngine: NSObject {
             case "Cinema": state.preferences.foreground = RGBA(1, 0.86, 0.3); state.preferences.background = RGBA(0, 0, 0)
             default: state.preferences.foreground = RGBA(0.96, 0.96, 0.94); state.preferences.background = RGBA(0.065, 0.075, 0.085)
             }
-        case "privacy": state.changeNetworkConsent(in: mainWindow)
-        case "update": Task { await state.community.downloadUpdate() }
+        case "privacy" where !offlineOnly: state.changeNetworkConsent(in: mainWindow)
+        case "update" where !offlineOnly: Task { await state.community.downloadUpdate() }
         case "captureSettings": state.openCaptureSettings()
         case "dismissError": state.error = nil
         case "dismissNotice": state.community.status = ""
@@ -141,6 +149,7 @@ final class GPUIEngine: NSObject {
     }
 
     private func set(_ key: String, _ value: Any) {
+        if offlineOnly && ["whisperModel", "translationModel", "displayMode", "targets", "diarizationModel"].contains(key) { return }
         let styleKeys: Set<String> = ["typeface", "fontSize", "foreground", "background", "captionFlow", "captionWordLimit", "captionTimeLimit", "captionPresentation", "translationPresentation", "captionVisibleLines", "captionClearAfter", "captionGentleAnimation"]
         guard styleKeys.contains(key) || !sessionSettingsLocked else { return }
         guard var object = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(state.preferences)) as? [String: Any],
@@ -262,17 +271,19 @@ final class GPUIEngine: NSObject {
             style.insert(section("Classic retention", fields), at: 2)
         }
         let languageOptions = [option("auto", "Detect automatically")] + p.spokenLanguageCodes.map { option($0, Locale.current.localizedString(forLanguageCode: $0) ?? $0) }
-        let languages = [
-            section("Listening", [
+        var languages = [section("Listening", [
                 field("select", "source", "Audio", p.source.rawValue, options: choices(AudioSource.allCases.map(\.rawValue)), disabled: locked),
                 field("select", "sourceLanguage", "Spoken language", p.effectiveSourceLanguage, options: languageOptions, disabled: locked)
-            ], note: p.source == .microphone ? "Uses your Mac’s current input device." : "Captures audio playing on your Mac."),
+            ], note: p.source == .microphone ? "Uses your Mac’s current input device." : "Captures audio playing on your Mac.")]
+        if !offlineOnly {
+            languages += [
             section("On screen", [field("select", "displayMode", "Show", p.displayMode.rawValue, options: choices(DisplayMode.allCases.map(\.rawValue)), disabled: locked)]),
             section("Translate into", Array(Set(Preferences.languages + p.targets)).sorted().map {
                 field("target", $0, $0, p.targets.contains($0), disabled: locked)
             } + [field("edit", "language", "Add another language…", "", disabled: locked)],
             note: "Each language streams separately. More languages increase delay. Stop listening to change language or model settings.")
-        ]
+            ]
+        }
         var speechOptions = [option(Preferences.nemotronSpeechModel, "Nemotron 3.5 · 0.6B · native"), option(Preferences.whisperSmallSpeechModel, "Whisper Small"), option(Preferences.parakeetSpeechModel, "Parakeet TDT 0.6B v3"), option(Preferences.qwen3ASRSpeechModel, "Qwen3-ASR 1.7B · 4-bit"), option(Preferences.voxtralSpeechModel, "Voxtral Realtime 4B · 4-bit")]
         if !Preferences.supportsMLX {
             speechOptions = [option(Preferences.nemotronSpeechModel, "Nemotron · streaming · CPU")]
@@ -305,15 +316,17 @@ final class GPUIEngine: NSObject {
             modelFields.append(field("toggle", "speakerDetection", "Speaker detection", p.diarizationModel != nil, disabled: locked))
         }
         let cohereDownload = p.effectiveSpeechModel == Preferences.cohereFullSpeechModel ? "1.40 GB" : "335 MB"
-        let models = [
+        var models = offlineOnly ? [
+            section("Models", [], note: "Cohere Transcribe 2 Nano is bundled for offline transcription in 14 languages.")
+        ] : [
             section("Models", modelFields, note: p.usesCohere
                 ? "Cohere supports 14 spoken languages. Its first use downloads about \(cohereDownload) of model weights."
                 : "Models download automatically the first time you use them."),
             // Folders are optional: only for models you already have on disk.
             section("Your own models", p.roots.map { field("root", $0, URL(fileURLWithPath: $0).lastPathComponent, $0, disabled: locked) }
-                + [field("action", "addRoots", "Add a folder…", "", disabled: locked)]),
-            section("Audio sensitivity", [field("number", "silenceThreshold", "Silence threshold", p.silenceThreshold, disabled: locked, minimum: 0.001, maximum: 0.04, step: 0.001)], note: "Lower this for quiet voices; raise it to ignore background noise.")
+                + [field("action", "addRoots", "Add a folder…", "", disabled: locked)])
         ]
+        models.append(section("Audio sensitivity", [field("number", "silenceThreshold", "Silence threshold", p.silenceThreshold, disabled: locked, minimum: 0.001, maximum: 0.04, step: 0.001)], note: "Lower this for quiet voices; raise it to ignore background noise."))
         let preferences = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(p))) ?? [:]
         let input = state.isFileSession ? "Audio file" : p.source.rawValue
         let audioState = state.isFileSession ? state.phase
@@ -346,7 +359,7 @@ final class GPUIEngine: NSObject {
                 "inputStatus": state.listening ? String(format: "%@ · %.1f s received", input, state.capturedSeconds) : phase,
                 "busy": state.busy, "stopping": state.stopping, "installing": state.installing,
                 "installed": state.installed, "error": state.error ?? "", "capturePermissionIssue": state.capturePermissionIssue,
-                "online": state.community.enabled, "notice": state.community.status, "update": state.community.update?["version"] as? String ?? "",
+                "offlineOnly": offlineOnly, "online": state.community.enabled, "notice": state.community.status, "update": state.community.update?["version"] as? String ?? "",
                 "shutdownComplete": stopped]
         if p.effectiveCaptionPresentation == .classic {
             result["classicOriginal"] = state.originalTokens.map(\.text).joined()

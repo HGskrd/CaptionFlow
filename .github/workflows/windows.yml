@@ -15,7 +15,7 @@ on:
         required: false
         type: string
       cohere_offline:
-        description: Build the self-contained Cohere-only Windows installer
+        description: Build only the self-contained Cohere installer instead of both release editions
         required: false
         default: false
         type: boolean
@@ -233,7 +233,7 @@ jobs:
             dist/phonon-offline.json
             dist/installer-test-report.json
   cohere-offline:
-    if: inputs.cohere_offline == true
+    if: inputs.diagnose_run == '' && inputs.package_run == ''
     needs: gpui
     runs-on: windows-latest
     timeout-minutes: 15

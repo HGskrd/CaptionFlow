@@ -55,19 +55,24 @@ def install_python(staging, root, tools, temporary):
 
 
 def bundle_libraries(staging, python_lib, temporary):
-    site_packages = python_lib / "site-packages"
-    qt = site_packages / "PySide6"
     files = [
         staging / "CaptionFlowGPUI", staging / "portable/caption_audio.so",
         *(path for path in (staging / "CaptionFlowWorker", staging / "CaptionFlowAudio") if path.is_file()),
-        staging / "python/bin/python3",
-        *python_lib.glob("lib-dynload/*.so"),
-        *(path for path in site_packages.rglob("*.so*") if not path.is_relative_to(qt)),
-        *(qt / f"Qt{module}.abi3.so" for module in ("Core", "Gui", "Widgets")),
     ]
-    for group in ("platforms", "wayland-shell-integration", "xcbglintegrations"):
-        files.extend(qt.glob(f"Qt/plugins/{group}/*.so"))
-    files.extend(qt.glob("Qt/plugins/imageformats/libqico.so"))
+    if python_lib is not None:
+        site_packages = python_lib / "site-packages"
+        qt = site_packages / "PySide6"
+        files.extend([
+            staging / "python/bin/python3",
+            *python_lib.glob("lib-dynload/*.so"),
+            *(path for path in site_packages.rglob("*.so*") if not path.is_relative_to(qt)),
+            *(qt / f"Qt{module}.abi3.so" for module in ("Core", "Gui", "Widgets")),
+        ])
+        for group in ("platforms", "wayland-shell-integration", "xcbglintegrations"):
+            files.extend(qt.glob(f"Qt/plugins/{group}/*.so"))
+        files.extend(qt.glob("Qt/plugins/imageformats/libqico.so"))
+    runtimes = staging / "portable/data/runtimes"
+    files.extend(path for path in runtimes.rglob("*.so*") if path.is_file() and not path.is_symlink() and is_elf(path))
     # Inspect the packaged inference binaries and their dynamically loaded backends.
     # Keep upstream archives intact for the existing runtime installer to verify.
     for path in (staging / "portable/data/downloads").glob("*.tar.gz"):
@@ -119,12 +124,12 @@ def is_elf(path):
         return stream.read(4) == b"\x7fELF"
 
 
-def package_appimage(staging, output, root):
+def package_appimage(staging, output, root, *, offline=False):
     temporary = staging.parent
     downloads = root / "dist/linux-downloads"
     tools = {name: download(f"{url}/{name}", downloads / name, digest)
-             for name, (url, digest) in TOOLS.items()}
-    python_lib = install_python(staging, root, tools, temporary)
+             for name, (url, digest) in TOOLS.items() if not offline or name != PYTHON_BUILD}
+    python_lib = None if offline else install_python(staging, root, tools, temporary)
     bundle_libraries(staging, python_lib, temporary)
     for name in ("AppRun", "captionflow.desktop"):
         shutil.copy2(root / "packaging/appimage" / name, staging / name)

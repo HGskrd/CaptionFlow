@@ -12,12 +12,17 @@ CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
 SWIFTC="${SWIFTC:-/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc}"
 PYTHON="${PYTHON:-python3}"
 OUTPUT_DIR="${OUTPUT_DIR:-$PWD/dist}"
+OFFLINE="${CAPTIONFLOW_OFFLINE:-0}"
+APP_NAME="CaptionFlow"
+if [ "$OFFLINE" = 1 ]; then
+    APP_NAME="CaptionFlow Offline"
+fi
 TARGET="$RUST_ARCH-apple-darwin"
 CARGO_ARGS=(build --locked --manifest-path gpui/Cargo.toml --target "$TARGET")
 PROFILE=debug
 if [ "$CONFIGURATION" = release ]; then CARGO_ARGS+=(--release); PROFILE=release; fi
 "$CARGO" "${CARGO_ARGS[@]}"
-APP="$OUTPUT_DIR/CaptionFlow.app"
+APP="$OUTPUT_DIR/$APP_NAME.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/worker"
 cp "gpui/target/$TARGET/$PROFILE/CaptionFlowGPUI" "$APP/Contents/MacOS/CaptionFlowGPUI"
 cp "gpui/target/$TARGET/$PROFILE/CaptionFlowWorker" "$APP/Contents/MacOS/CaptionFlowWorker"
@@ -39,12 +44,14 @@ rm -rf "$APP/Contents/Resources/worker"
 mkdir -p "$APP/Contents/Resources/worker"
 cp Sources/CaptionFlow/Resources/worker/*.{py,txt,json} "$APP/Contents/Resources/worker/"
 cp "${APP_ICON:-packaging/assets/CaptionFlow.icns}" "$APP/Contents/Resources/CaptionFlow.icns"
-"$PYTHON" - "$APP/Contents/Info.plist" <<'PY'
+"$PYTHON" - "$APP/Contents/Info.plist" "$APP_NAME" <<'PY'
 import json, plistlib, sys
 from pathlib import Path
 release = json.loads(Path('Sources/CaptionFlow/Resources/worker/release.json').read_text())
-info = dict(CFBundleExecutable='CaptionFlowGPUI', CFBundleIdentifier='dev.captionflow.gpui',
-    CFBundleName='CaptionFlow', CFBundleDisplayName='CaptionFlow', CFBundlePackageType='APPL',
+name = sys.argv[2]
+identifier = 'dev.captionflow.gpui.offline' if name == 'CaptionFlow Offline' else 'dev.captionflow.gpui'
+info = dict(CFBundleExecutable='CaptionFlowGPUI', CFBundleIdentifier=identifier,
+    CFBundleName=name, CFBundleDisplayName=name, CFBundlePackageType='APPL',
     CFBundleShortVersionString=release['version'], CFBundleVersion=str(release['sequence']),
     CFBundleIconFile='CaptionFlow.icns', LSMinimumSystemVersion='14.0', NSHighResolutionCapable=True,
     NSPrincipalClass='NSApplication',
@@ -52,7 +59,15 @@ info = dict(CFBundleExecutable='CaptionFlowGPUI', CFBundleIdentifier='dev.captio
     NSScreenCaptureUsageDescription='CaptionFlow captures Mac audio to transcribe the sound playing on your computer.')
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info))
 PY
-if [ -n "${BUNDLED_PYTHON:-}" ]; then
+if [ "$OFFLINE" = 1 ]; then
+    case "$ARCH" in
+        arm64) OFFLINE_PLATFORM=macos-arm64-metal ;;
+        x86_64) OFFLINE_PLATFORM=macos-x86_64-cpu ;;
+    esac
+    rm -rf "$APP/Contents/Resources/python" "$APP/Contents/Resources/offline"
+    "$PYTHON" scripts/offline_assets.py --platform "$OFFLINE_PLATFORM" --output "$APP/Contents/Resources/offline" \
+        --cache "${OFFLINE_ASSET_CACHE:-$PWD/dist/offline-downloads}"
+elif [ -n "${BUNDLED_PYTHON:-}" ]; then
     rm -rf "$APP/Contents/Resources/python"
     ditto "$BUNDLED_PYTHON" "$APP/Contents/Resources/python"
     if [ "$ARCH" = arm64 ]; then /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 26.0' "$APP/Contents/Info.plist"; fi

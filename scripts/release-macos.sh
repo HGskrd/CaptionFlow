@@ -14,7 +14,12 @@ for ARCH in arm64 x86_64; do
     APP="$RELEASE_DIR/$ARCH/CaptionFlow.app"
     VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
     "$PACKAGING_PYTHON" scripts/build-dmg.py --app "$APP" --arch "$ARCH" --art "$ART" --output "$RELEASE_DIR/CaptionFlow-macOS-$ARCH.dmg"
+    ARCH="$ARCH" CAPTIONFLOW_OFFLINE=1 APP_ICON="$ART/CaptionFlow.icns" OUTPUT_DIR="$RELEASE_DIR/$ARCH" ./scripts/build-app.sh
+    "$PACKAGING_PYTHON" scripts/build-dmg.py --app "$RELEASE_DIR/$ARCH/CaptionFlow Offline.app" --arch "$ARCH" --art "$ART" \
+        --output "$RELEASE_DIR/CaptionFlow-macOS-$ARCH-Offline.dmg"
+    "$PACKAGING_PYTHON" scripts/check-macos-dmg.py "$RELEASE_DIR/CaptionFlow-macOS-$ARCH-Offline.dmg" \
+        --arch "$ARCH" --offline --output "$RELEASE_DIR/macos-$ARCH-offline-verification.json"
 done
 cd "$RELEASE_DIR"
-shasum -a 256 "CaptionFlow-macOS-arm64.dmg" "CaptionFlow-macOS-x86_64.dmg" > SHA256SUMS-macOS.txt
+shasum -a 256 CaptionFlow-macOS-{arm64,x86_64}{,-Offline}.dmg > SHA256SUMS-macOS.txt
 cat SHA256SUMS-macOS.txt

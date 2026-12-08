@@ -68,7 +68,9 @@ final class Dictation {
         guard window?.attachedSheet == nil else { return }
         let enabled = UserDefaults.standard.bool(forKey: Self.enabledKey) && AXIsProcessTrusted() && shortcut.enable()
         let selected = UserDefaults.standard.string(forKey: Self.translationKey)
-        let languages = Array(Set(Preferences.languages + state.preferences.targets + [selected].compactMap { $0 })).sorted()
+        let languages = WorkerBridge.offlineAssets == nil
+            ? Array(Set(Preferences.languages + state.preferences.targets + [selected].compactMap { $0 })).sorted()
+            : []
         let output = NSPopUpButton()
         output.addItems(withTitles: ["Original speech"] + languages.map { "Translate to " + $0 })
         if let selected, let index = languages.firstIndex(of: selected) {
@@ -158,7 +160,8 @@ final class Dictation {
 
     private func startRecording(in target: DictationTarget) {
         let session = Session(target: target,
-                              translationLanguage: UserDefaults.standard.string(forKey: Self.translationKey))
+                              translationLanguage: WorkerBridge.offlineAssets == nil
+                                  ? UserDefaults.standard.string(forKey: Self.translationKey) : nil)
         self.session = session
         overlay.show("Listening", screen: target.screen, recording: true)
 
@@ -203,8 +206,8 @@ final class Dictation {
                 "type": "configure", "dictation": true, "speech_model": p.effectiveSpeechModel,
                 "targets": [session.translationLanguage].compactMap { $0 },
                 "translation_model": p.effectiveTranslationModel,
-                "source_language": p.effectiveSourceLanguage, "allow_downloads": p.allowDownloads,
-                "cache_dir": WorkerBridge.support.appendingPathComponent("models").path,
+                "source_language": p.effectiveSourceLanguage, "allow_downloads": WorkerBridge.offlineAssets == nil && p.allowDownloads,
+                "cache_dir": WorkerBridge.modelCache.path,
                 "silence_threshold": p.silenceThreshold, "voxtral_dual_delay": false,
                 "voxtral_delay_ms": p.effectiveVoxtralDualDelay ? p.effectiveVoxtralCorrectionDelayMS : p.effectiveVoxtralDelayMS,
             ])

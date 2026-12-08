@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import zipfile
 
@@ -15,14 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "Sources/CaptionFlow/Resources/worker"
 sys.path.insert(0, str(WORKER))
 from runtime_assets import NEMO_HASHES, NEMO_VERSION, download
+from offline_assets import stage as stage_offline_assets
 
-MODEL = "cohere-transcribe-2.0-nano-Q4_K_M.gguf"
-MODEL_REVISION = "e964315c3683c5c767418452ccce0819f455ac11"
-MODEL_DIGEST = "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81"
-VERSION = "0.6.0"
 PLATFORM = "windows-x86_64-cpu-vulkan"
-ARCHIVE = f"transcribe-native-{VERSION}-{PLATFORM}.tar.gz"
-RUNTIME_DIGEST = "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f"
 INSTALLER = "CaptionFlow-Setup-Cohere-Offline-x64.exe"
 
 
@@ -39,27 +33,7 @@ def stage(payload, binaries, cache):
          "--output", str(payload / "portable/caption_audio.dll")],
         check=True,
     )
-    data = payload / "portable/data"
-    model = download(
-        f"https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/{MODEL_REVISION}/{MODEL}",
-        cache / MODEL, MODEL_DIGEST,
-    )
-    models = data / "models"
-    models.mkdir(parents=True)
-    shutil.copy2(model, models)
-    archive = download(
-        f"https://github.com/handy-computer/transcribe.cpp/releases/download/v{VERSION}/{ARCHIVE}",
-        cache / ARCHIVE, RUNTIME_DIGEST,
-    )
-    runtimes = data / "runtimes"
-    runtimes.mkdir()
-    with tarfile.open(archive) as source:
-        source.extractall(runtimes, filter="data")
-    runtime = runtimes / f"transcribe-{VERSION}-{PLATFORM}"
-    (runtimes / f"transcribe-native-{PLATFORM}").rename(runtime)
-    (runtime / "ggml-vulkan.dll").unlink()
-    if not (runtime / "transcribe.dll").is_file():
-        raise ValueError("Pinned archive is missing transcribe.dll")
+    stage_offline_assets(payload / "portable/data", PLATFORM, cache)
 
     # Use the same redistributable DLLs as the standard Windows bundle.
     # Only the Microsoft DLLs are copied from this build-time source.
@@ -79,17 +53,6 @@ def stage(payload, binaries, cache):
            for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")):
         raise ValueError("Pinned build-time source lacks the Microsoft Visual C++ redistributables")
 
-    (runtime / ".complete").write_text(ARCHIVE + "\n", encoding="utf-8")
-    (data / "offline-only.json").write_text('{"offline_only": true, "cohere_only": true}\n', encoding="utf-8")
-    licenses = payload / "portable/licenses"
-    licenses.mkdir()
-    license_path = download(
-        "https://www.apache.org/licenses/LICENSE-2.0.txt", cache / "Apache-2.0.txt",
-        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    )
-    shutil.copy2(license_path, licenses)
-    shutil.copy2(WORKER / "MODEL-NOTICES.txt", licenses)
-    shutil.copy2(ROOT / "native/CaptionAudio/vendor/COPYING", licenses / "SpeexDSP-LICENSE.txt")
     (payload / "README.txt").write_text(
         "CaptionFlow Cohere Offline for Windows x64\n\n"
         "Open CaptionFlow Cohere Offline from the Start menu and click Start listening. "

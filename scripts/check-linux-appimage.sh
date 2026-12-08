@@ -2,8 +2,9 @@
 set -euo pipefail
 
 image=$(realpath "$1")
+edition=${2:-light}
 test -x "$image"
-if command -v python3 >/dev/null; then
+if [ "$edition" = light ] && command -v python3 >/dev/null; then
     echo "Run the AppImage check in a desktop test container without Python" >&2
     exit 1
 fi
@@ -23,7 +24,7 @@ mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
 # the host's software Vulkan driver. Exercise the FUSE-free launch path.
 export QT_QPA_PLATFORM=xcb
 dbus-run-session -- xvfb-run -a timeout 180 "$image" --appimage-extract-and-run --smoke-test || {
-    cat "$XDG_DATA_HOME/captionflow/CaptionFlow-engine.log" >&2 || true
+    cat "$XDG_DATA_HOME"/captionflow*/CaptionFlow-engine.log >&2 || true
     exit 1
 }
 test ! -d "$XDG_DATA_HOME/captionflow/python"
@@ -31,6 +32,14 @@ test ! -d "$XDG_DATA_HOME/captionflow/python"
 # Verify the bundled interpreter and the same archives used by model setup.
 "$image" --appimage-extract > /dev/null
 app="$PWD/squashfs-root"
+if [ "$edition" = offline ]; then
+    test ! -e "$app/python"
+    test ! -d "$XDG_DATA_HOME/captionflow-offline/models"
+    python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["offline_only"] and v["speech"]=="cohere-nano" and v["target_count"]==0 and v["preview"] and v["shutdown_received"],v; print(v)' "$CAPTIONFLOW_SMOKE_EVIDENCE"
+    LD_LIBRARY_PATH="$app/usr/lib" python3 "$3" --worker "$app/CaptionFlowWorker" \
+        --assets "$app/portable/data" --fixture "$4" --backend cpu
+    exit
+fi
 LD_LIBRARY_PATH="$app/usr/lib" "$app/python/bin/python3" -I - "$app" <<'PY'
 import ctypes
 from importlib.metadata import version

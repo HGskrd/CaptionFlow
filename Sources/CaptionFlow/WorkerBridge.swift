@@ -21,8 +21,16 @@ final class WorkerBridge: @unchecked Sendable {
         signal(SIGPIPE, SIG_IGN)
     }
     static var support: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CaptionFlow")
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(offlineAssets == nil ? "CaptionFlow" : "CaptionFlow Offline")
     }
+    static let offlineAssets: URL? = {
+        guard let directory = Bundle.main.resourceURL?.appendingPathComponent("offline"),
+              FileManager.default.fileExists(atPath: directory.appendingPathComponent("offline-only.json").path)
+        else { return nil }
+        return directory
+    }()
+    static var modelCache: URL { (offlineAssets ?? support).appendingPathComponent("models") }
     static var runtime: URL {
         let name = Preferences.supportsMLX ? "runtime" : "runtime-x86_64"
         return support.appendingPathComponent(Bundle.main.bundleIdentifier == "dev.captionflow.gpui" ? "GPUI/" + name : name)

@@ -17,12 +17,21 @@ sys.path.insert(0, str(ROOT / "Sources/CaptionFlow/Resources/worker"))
 from runtime_assets import NEMO_HASHES, NEMO_VERSION, LLAMA_ASSETS, LLAMA_TAG, MODELS, download, sha256
 
 
-def stage_app(staging, offline_models, gpui_binary):
+def stage_app(staging, offline_models, gpui_binary, *, offline=False):
     downloads = ROOT / "dist/linux-downloads"
     downloads.mkdir(parents=True, exist_ok=True)
-    for source in ("portable", "Sources/CaptionFlow/Resources/worker", "docs/fixtures"):
-        shutil.copytree(ROOT / source, staging / source,
-                        ignore=shutil.ignore_patterns("__pycache__", "data", "*.pyc", "caption_audio.*", "results"))
+    if offline:
+        from offline_assets import stage as stage_offline_assets
+
+        stage_offline_assets(staging / "portable/data", "linux-x86_64-cpu-vulkan", ROOT / "dist/offline-downloads")
+        resources = Path("Sources/CaptionFlow/Resources/worker")
+        (staging / resources).mkdir(parents=True)
+        for name in ("release.json", "languages.json"):
+            shutil.copy2(ROOT / resources / name, staging / resources / name)
+    else:
+        for source in ("portable", "Sources/CaptionFlow/Resources/worker", "docs/fixtures"):
+            shutil.copytree(ROOT / source, staging / source,
+                            ignore=shutil.ignore_patterns("__pycache__", "data", "*.pyc", "caption_audio.*", "results"))
     binary = Path(gpui_binary or ROOT / "gpui/target/release/CaptionFlowGPUI")
     if not binary.is_file() or not is_elf(binary):
         raise ValueError("Build the GPUI executable on Linux first, or supply --gpui-binary")
@@ -33,11 +42,15 @@ def stage_app(staging, offline_models, gpui_binary):
         if extra_binary.is_file() and is_elf(extra_binary):
             shutil.copy2(extra_binary, staging / extra_name)
             (staging / extra_name).chmod(0o755)
+        elif offline:
+            raise ValueError(f"The offline AppImage requires {extra_name}")
     audio_library = staging / "portable/caption_audio.so"
     subprocess.run([sys.executable, str(ROOT / "scripts/build-audio.py"),
                     "--output", str(audio_library)], check=True)
     if not is_elf(audio_library):
         raise ValueError("Audio library must be built on Linux")
+    if offline:
+        return
     cache = staging / "portable/data/downloads"
     cache.mkdir(parents=True)
     for backend in ("cpu", "vulkan"):
@@ -72,17 +85,17 @@ def is_elf(path):
         return stream.read(4) == b"\x7fELF"
 
 
-def build(output, offline_models=False, python_version="3.14", gpui_binary=None, appimage=False):
+def build(output, offline_models=False, python_version="3.14", gpui_binary=None, appimage=False, *, offline=False):
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="linux-staging-", dir=dist) as temporary:
         staging = Path(temporary) / ("CaptionFlow.AppDir" if appimage else "CaptionFlow")
-        stage_app(staging, offline_models, gpui_binary)
+        stage_app(staging, offline_models, gpui_binary, offline=offline)
         if appimage:
             from linux_appimage import package_appimage
-            package_appimage(staging, output, ROOT)
+            package_appimage(staging, output, ROOT, offline=offline)
             print(json.dumps({"artifact": str(output), "sha256": sha256(output), "size": output.stat().st_size}))
             return
 
@@ -119,9 +132,13 @@ if __name__ == "__main__":
     parser.add_argument("--appimage", action="store_true", help="Bundle a standalone x86_64 AppImage on Ubuntu 24.04")
     parser.add_argument("--output")
     parser.add_argument("--offline-models", action="store_true")
+    parser.add_argument("--offline", action="store_true", help="Build the transcription-only Cohere Nano AppImage")
     parser.add_argument("--gpui-binary", help="GPUI ELF executable built from this candidate on Linux")
     parser.add_argument("--python-version", default="3.14", help="CPython minor version on the target Arch installation")
     args = parser.parse_args()
+    if args.offline and (not args.appimage or args.offline_models):
+        parser.error("--offline requires --appimage and replaces --offline-models")
     extension = "AppImage" if args.appimage else "tar.gz"
-    output = args.output or ROOT / f"dist/CaptionFlow-Linux-x86_64.{extension}"
-    build(output, args.offline_models, args.python_version, args.gpui_binary, args.appimage)
+    edition = "-Offline" if args.offline else ""
+    output = args.output or ROOT / f"dist/CaptionFlow-Linux-x86_64{edition}.{extension}"
+    build(output, args.offline_models, args.python_version, args.gpui_binary, args.appimage, offline=args.offline)

@@ -16,7 +16,17 @@ fn resolve_data_directory(
         return Some(value);
     }
     if is_macos {
-        return Some(home?.join("Library/Application Support/CaptionFlow/GPUI"));
+        let edition = if is_cohere_only(app_root) {
+            "CaptionFlow Offline"
+        } else {
+            "CaptionFlow"
+        };
+        return Some(
+            home?
+                .join("Library/Application Support")
+                .join(edition)
+                .join("GPUI"),
+        );
     }
     if is_windows {
         if let Some(root) = app_root
@@ -40,7 +50,11 @@ fn resolve_data_directory(
         xdg_data_home
             .filter(|value| !value.as_os_str().is_empty())
             .or_else(|| Some(home?.join(".local/share")))?
-            .join("captionflow"),
+            .join(if is_cohere_only(app_root) {
+                "captionflow-offline"
+            } else {
+                "captionflow"
+            }),
     )
 }
 
@@ -71,7 +85,16 @@ fn marker_enabled(path: &Path, key: &str) -> bool {
 }
 
 fn bundled_marker(app_root: Option<&Path>, key: &str) -> bool {
-    app_root.is_some_and(|root| marker_enabled(&root.join("portable/data/offline-only.json"), key))
+    app_root.is_some_and(|root| {
+        let mac_resources = if root.ends_with("Contents/MacOS") {
+            root.join("../Resources")
+        } else {
+            root.join("Contents/Resources")
+        };
+        marker_enabled(&root.join("portable/data/offline-only.json"), key)
+            || (cfg!(target_os = "macos")
+                && marker_enabled(&mac_resources.join("offline/offline-only.json"), key))
+    })
 }
 
 pub(crate) fn is_cohere_only(app_root: Option<&Path>) -> bool {

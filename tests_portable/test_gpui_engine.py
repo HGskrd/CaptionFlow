@@ -242,11 +242,10 @@ class GPUIBackendTests(unittest.TestCase):
                 backend.deleteLater(); APP.processEvents()
 
     def test_worker_session_uses_native_worker_and_binary_pcm_frames(self):
-        import common, struct
+        import common, struct, subprocess
         with tempfile.TemporaryDirectory() as directory:
             mock = Path(directory) / 'CaptionFlowWorker'
             mock.write_text(
-                f'#!{sys.executable}\n'
                 'import json, struct, sys\n'
                 'cfg = json.loads(sys.stdin.buffer.readline().decode())\n'
                 'assert cfg["type"] == "configure"\n'
@@ -264,7 +263,16 @@ class GPUIBackendTests(unittest.TestCase):
             )
             mock.chmod(0o755)
             received = []
-            with patch.dict(os.environ, {'CAPTIONFLOW_NATIVE_WORKER': str(mock)}, clear=False):
+            real_popen = subprocess.Popen
+
+            def launch_fixture(command, **kwargs):
+                self.assertEqual(command, [str(mock)])
+                return real_popen([sys.executable, "-u", str(mock)], **kwargs)
+
+            with (
+                patch.dict(os.environ, {'CAPTIONFLOW_NATIVE_WORKER': str(mock)}, clear=False),
+                patch.object(common.subprocess, 'Popen', side_effect=launch_fixture),
+            ):
                 session = common.WorkerSession(
                     {'speech_backend': 'nemo', 'targets': []},
                     callback=lambda _, ev: received.append(ev),

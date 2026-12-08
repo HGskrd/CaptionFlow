@@ -59,7 +59,6 @@ if __name__=='__main__':unittest.main()
 class MixedCaptureTests(unittest.TestCase):
     def test_mixed_audio_uses_exactly_one_worker(self):
         from unittest.mock import MagicMock
-        import base64
         application=QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as d:
             window=app.Window(d,smoke_test=True)
@@ -75,6 +74,6 @@ class MixedCaptureTests(unittest.TestCase):
                 window.capture({},'mixed')
                 worker.assert_called_once()
                 self.assertEqual(helper.call_args.args[0],'mixed')
-                session.send.assert_called_once_with({'type':'audio','pcm':base64.b64encode(pcm).decode()})
+                session.send_audio.assert_called_once_with(pcm)
                 capture.close.assert_called_once()
             window.close()

@@ -1,6 +1,6 @@
 # CaptionFlow Linux x86_64 preview
 
-The Linux release uses the same GPUI interface and v0.4.9 speech/translation
+The Linux release uses the same GPUI interface and speech/translation
 engine as Windows and macOS. Nemotron recognition and Hy-MT2 translation support
 CPU and Vulkan without CUDA. The optional Phonon backend is not included in this
 Linux preview. Microphone, default-output monitor and mixed capture use PulseAudio

@@ -450,18 +450,10 @@ impl Updates {
                 if envelope.len() > 16 * 1024 * 1024 {
                     return Err("Oversized update manifest".into());
                 }
-                let value: serde_json::Value = serde_json::from_str(&envelope)?;
-                // Verify even an equal version before reporting that it is current.
-                let payload =
-                    STANDARD.decode(value["payload"].as_str().ok_or("Missing payload")?)?;
-                let candidate: Manifest = serde_json::from_slice(&payload)?;
-                let manifest = decode(
-                    &envelope,
-                    platform(),
-                    sequence().saturating_sub(1),
-                    PUBLIC_KEY,
-                )?;
-                if candidate.sequence == sequence() {
+                // A manual install can be newer than the signed component feed.
+                // Only download and apply require strictly newer sequences.
+                let manifest = decode(&envelope, platform(), 0, PUBLIC_KEY)?;
+                if manifest.sequence <= sequence() {
                     return Ok((envelope, manifest, 0));
                 }
                 let bytes = manifest
@@ -881,6 +873,16 @@ mod tests {
         manifest.components.get_mut("worker").unwrap().url =
             "https://example.org/worker.zip".into();
         assert!(!accept(&key, &manifest));
+    }
+    #[test]
+    fn older_signed_feed_can_be_checked_but_never_installed() {
+        let (key, mut manifest) = fixture();
+        manifest.sequence = sequence() - 1;
+        let signed = envelope(&key, &manifest);
+        let public_key = STANDARD.encode(key.verifying_key().to_bytes());
+        let checked = decode(&signed, platform(), 0, &public_key).unwrap();
+        assert!(checked.sequence < sequence());
+        assert!(decode(&signed, platform(), sequence(), &public_key).is_err());
     }
     #[test]
     fn update_paths_reject_traversal_duplicates_and_symlink_ancestors() {

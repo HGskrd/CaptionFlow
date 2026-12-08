@@ -7,7 +7,7 @@ on:
         required: true
         type: string
       linux_run:
-        description: Successful Linux Arch preview run with both AppImages
+        description: Successful Linux Arch preview run with the AppImages, portable archive, and pacman package
         required: true
         type: string
 permissions:
@@ -54,6 +54,18 @@ jobs:
           run-id: ${{ inputs.linux_run }}
           github-token: ${{ github.token }}
           path: dist/stage-release
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: CaptionFlow-Linux-verified
+          run-id: ${{ inputs.linux_run }}
+          github-token: ${{ github.token }}
+          path: dist/linux-verified
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: CaptionFlow-Arch-pacman-verified
+          run-id: ${{ inputs.linux_run }}
+          github-token: ${{ github.token }}
+          path: dist/arch-verified
       - name: Stage and verify the complete edition matrix
         shell: bash
         run: |
@@ -61,6 +73,8 @@ jobs:
           root=dist/stage-release
           cp dist/windows-verified/CaptionFlow-Setup-All-in-One.exe "$root/CaptionFlow-Setup-Light-x64.exe"
           cp dist/windows-offline-verified/CaptionFlow-Setup-Cohere-Offline-x64.exe "$root/"
+          cp dist/linux-verified/CaptionFlow-Linux-x86_64.tar.gz "$root/"
+          cp dist/arch-verified/PKGBUILD dist/arch-verified/captionflow-bin-*.pkg.tar.zst "$root/"
           gh release download "v$RELEASE_VERSION" --pattern '*macOS*.dmg' --dir "$root"
           python3 scripts/publish-release.py "$root" --notes "docs/releases/v$RELEASE_VERSION.md"
           mapfile -t filenames < <(awk '!/\.dmg$/ {print $2}' "$root/SHA256SUMS.txt")

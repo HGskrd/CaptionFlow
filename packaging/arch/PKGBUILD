@@ -32,8 +32,10 @@ from pathlib import Path
 root = Path('CaptionFlow')
 release = json.loads((root / 'Sources/CaptionFlow/Resources/worker/release.json').read_text())
 assert release['version'] == sys.argv[1], release
-for name in ('CaptionFlowGPUI', 'portable/caption_audio.so'):
-    assert (root / name).read_bytes()[:4] == b'\x7fELF', name
+helpers = ('CaptionFlowWorker', 'CaptionFlowAudio')
+for name in ('CaptionFlowGPUI', 'portable/caption_audio.so', *(name for name in helpers if (root / name).exists())):
+    with (root / name).open('rb') as binary:
+        assert binary.read(4) == b'\x7fELF', name
 PY
 }
 
@@ -41,7 +43,13 @@ package() {
   local _app="$pkgdir/usr/lib/captionflow"
   install -d "$_app" "$pkgdir/usr/bin" "$pkgdir/usr/share/applications"
   cp -a CaptionFlow/portable CaptionFlow/Sources CaptionFlow/docs "$_app/"
-  install -Dm755 CaptionFlow/CaptionFlowGPUI "$_app/CaptionFlowGPUI"
+  install -m755 CaptionFlow/CaptionFlowGPUI "$_app/"
+  local _helper
+  for _helper in CaptionFlowWorker CaptionFlowAudio; do
+    if [[ -f "CaptionFlow/$_helper" ]]; then
+      install -m755 "CaptionFlow/$_helper" "$_app/"
+    fi
+  done
   # Python/Qt are supplied by pacman. Only SoundCard, absent from the official
   # repositories, is vendored privately from the checksum-verified release.
   python - "$srcdir/CaptionFlow" "$_app" <<'PY'
@@ -97,7 +105,7 @@ README
   install -Dm644 "$_app/python/soundcard-0.4.6.dist-info/licenses/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/SoundCard-LICENSE"
   cat > "$pkgdir/usr/share/licenses/$pkgname/NOTICE" <<'NOTICE'
-CaptionFlow v0.4.6 has no declared application license in its upstream source.
+CaptionFlow has no declared application license in its upstream source.
 This packaging recipe does not assign an application license.
 SoundCard's BSD license is retained alongside this notice. The native CPU/Vulkan
 runtime archives retain their upstream licenses inside their original archives.

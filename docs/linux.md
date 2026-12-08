@@ -32,9 +32,9 @@ setup, Python, or network access is required. This edition uses the same desktop
 and audio services, and keeps its settings and history under
 `${XDG_DATA_HOME:-~/.local/share}/captionflow-offline`.
 
-## Install the 0.4.9 pacman package
+## Install with pacman on Arch or EndeavourOS
 
-Download **PKGBUILD** from [Release 0.4.9](https://github.com/HGskrd/CaptionFlow/releases/tag/v0.4.9)
+Download **PKGBUILD** from [the release](https://github.com/HGskrd/CaptionFlow/releases/latest)
 into an empty directory, inspect it, and run as your normal user:
 
 ```sh
@@ -50,11 +50,11 @@ the app directory because it is not available in the official repositories.
 The other Python libraries, including Qt, use Arch packages and follow Arch
 Python upgrades.
 
-Alternatively, download the prebuilt **captionflow-bin-0.4.9-1-x86_64.pkg.tar.zst**
+Alternatively, download the prebuilt **captionflow-bin-VERSION-PKGREL-x86_64.pkg.tar.zst**
 from the release and install it with:
 
 ```sh
-sudo pacman -U ./captionflow-bin-0.4.9-1-x86_64.pkg.tar.zst
+sudo pacman -U ./captionflow-bin-VERSION-PKGREL-x86_64.pkg.tar.zst
 ```
 
 Pacman preserves an existing PulseAudio/PipeWire-Pulse provider and Vulkan
@@ -74,8 +74,8 @@ been submitted to the AUR.
 
 ## Portable alternative
 
-The existing `CaptionFlow-Linux-x86_64.tar.gz` is available from the 0.4.9 release
-or the Arch build workflow. Extract it to a
+The Light `CaptionFlow-Linux-x86_64.tar.gz` is available from the release for Arch
+and EndeavourOS. Extract it to a
 permanent folder and run `./setup-arch.sh`, then `./start-captionflow.sh`. This
 alternative uses a private Python environment and the bundled wheels. Offline
 portable setup is `./setup-arch.sh --skip-system-packages --offline` after system
@@ -136,8 +136,8 @@ The same Linux workflow builds the Light AppImage on Ubuntu 24.04 with
 clean Ubuntu desktop test containers with networking disabled. Offline acceptance
 also verifies a real bundled-model transcription.
 
-The **Arch pacman package** workflow separately builds this PKGBUILD as a normal
-user, installs the resulting package with pacman, checks its files and desktop
-entry, launches the installed GPUI app with Arch's Python/Qt packages, and removes
-the package while retaining user data. It publishes the verified `.pkg.tar.zst`
-and recipe as CI artifacts.
+The **Linux Arch preview** workflow builds the pacman package from its verified
+portable archive. It pins the generated `PKGBUILD` to the archive's release
+version and SHA-256, builds as an unprivileged user, checks the installed files,
+launches the app, and tests that uninstall preserves user data. The verified
+`.pkg.tar.zst` and the recipe are included in the unified release.

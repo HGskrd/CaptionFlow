@@ -7,7 +7,9 @@ Use one `vX.Y.Z` release with both editions for every platform. Keep notes under
 | Windows x64 | `CaptionFlow-Setup-Light-x64.exe` | `CaptionFlow-Setup-Cohere-Offline-x64.exe` |
 | macOS Apple Silicon | `CaptionFlow-macOS-arm64.dmg` | `CaptionFlow-macOS-arm64-Offline.dmg` |
 | macOS Intel | `CaptionFlow-macOS-x86_64.dmg` | `CaptionFlow-macOS-x86_64-Offline.dmg` |
-| Linux x86_64 | `CaptionFlow-Linux-x86_64.AppImage` | `CaptionFlow-Linux-x86_64-Offline.AppImage` |
+| Linux x86_64 AppImage | `CaptionFlow-Linux-x86_64.AppImage` | `CaptionFlow-Linux-x86_64-Offline.AppImage` |
+| Arch/EndeavourOS portable archive | `CaptionFlow-Linux-x86_64.tar.gz` | |
+| Arch/EndeavourOS pacman | `captionflow-bin-VERSION-PKGREL-x86_64.pkg.tar.zst` and `PKGBUILD` | |
 
 Light installs the app and its code dependencies. It fetches model weights when first needed and retains the standard model, translation, and update options for each platform. Offline bundles the pinned Cohere Transcribe 2 Nano model and its native runtime for transcription in 14 languages. It opens without a Python installation, model download, or network setup. Offline has no translation, telemetry, or in-app updates and keeps its settings and history separate from Light. Linux AppImages require a compatible x86_64 desktop and host graphics support.
 
@@ -15,10 +17,10 @@ Light installs the app and its code dependencies. It fetches model weights when 
 
 ## Packaging
 
-1. Commit the candidate and dispatch **Windows installer** and **Linux Arch preview** on that exact commit. The standard Windows run outputs both verified installers, including a clean install and transcription with outbound networking blocked for Offline. Linux produces both AppImages and tests them in desktop containers with networking disabled. Leave the Windows `cohere_offline` input unchecked for release runs.
+1. Commit the candidate and dispatch **Windows installer** and **Linux Arch preview** on that exact commit. The standard Windows run outputs both verified installers, including a clean install and transcription with outbound networking blocked for Offline. Linux tests both AppImages in desktop containers with networking disabled, verifies the portable archive, and builds and tests the pacman package from that archive in the same run. Leave the Windows `cohere_offline` input unchecked for release runs.
 2. On the same commit, run `PACKAGING_PYTHON=.venv/bin/python PYTHON=.venv/bin/python ./scripts/release-macos.sh`. Packaging Python needs Pillow and dmgbuild. The build uses Rust 1.98.0, both Mac Rust targets, Xcode Swift tools, the existing CaptionFlow signing identity, and Rosetta on Apple Silicon. It creates four DMGs in `dist/macos-release` and verifies both Offline packages after copying them out of their DMGs. It checks signatures and performs native transcription with networking blocked and a fresh home. Verify the Light DMGs with `scripts/check-macos-dmg.py IMAGE --arch ARCH --cache TEST_MODEL_CACHE --output EVIDENCE.json`.
 3. Create a draft for `vX.Y.Z` targeting the full candidate SHA and upload the four Mac DMGs. Run **Stage verified release assets** on the same commit with the successful Windows and Linux run IDs. It collects the tested assets, publishes the standalone model-on-demand Windows installer under the Light filename, and verifies the exact asset set and uploaded SHA-256 digests. Publish the draft after inspecting the verification result.
-4. For a fully local staging path, copy the eight assets to one directory under the names above. Use `CaptionFlow-Setup-All-in-One.exe` from the verified Windows run as the source for `CaptionFlow-Setup-Light-x64.exe`. Run `.venv/bin/python scripts/publish-release.py DIRECTORY --notes docs/releases/vX.Y.Z.md` to validate and generate `SHA256SUMS.txt`. Add `--publish` after the install checks pass.
+4. For a fully local staging path, copy the packages and generated `PKGBUILD` to one directory under the names above. Use `CaptionFlow-Setup-All-in-One.exe` from the verified Windows run as the source for `CaptionFlow-Setup-Light-x64.exe`. Run `.venv/bin/python scripts/publish-release.py DIRECTORY --notes docs/releases/vX.Y.Z.md` to validate and generate `SHA256SUMS.txt`. Add `--publish` after the install checks pass.
 
 ## Component updates
 
@@ -56,10 +58,11 @@ AppImages for the release. Label Linux as a preview until physical microphone,
 monitor capture and hardware Vulkan are checked.
 Linux component updates are disabled; install new archives manually.
 
-The portable archive and **Arch pacman package** workflow remain available for
-Arch-specific builds. Update the recipe's version, pkgrel, and source checksum
-when its upstream archive changes. The two AppImages are the Linux downloads
-in the unified release.
+The portable archive supports user-local installation on Arch and EndeavourOS.
+The pacman package is built in the same Linux workflow after archive validation.
+It generates a `PKGBUILD` with the candidate version and archive checksum, and
+resets `pkgrel` to 1 when the upstream version changes. Both formats are Light.
+Offline is delivered as an AppImage.
 
 ## Smaller Mac runtime profile
 

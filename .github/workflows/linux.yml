@@ -5,6 +5,8 @@ on:
     branches: [codex/linux-release]
     paths:
       - '.github/workflows/linux.yml'
+      - '.github/workflows/arch-package.yml'
+      - 'packaging/arch/**'
       - 'gpui/**'
       - 'portable/**'
       - 'native/**'
@@ -112,6 +114,14 @@ jobs:
             dist/CaptionFlow-Linux-x86_64.tar.gz
             dist/CaptionFlow-Linux-x86_64.sha256
             dist/linux-smoke.json
+  arch-package:
+    needs: build
+    uses: ./.github/workflows/arch-package.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      use_build_artifact: true
   appimage:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

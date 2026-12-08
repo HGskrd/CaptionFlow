@@ -7,7 +7,7 @@ Choose a build from [Releases](https://github.com/HGskrd/CaptionFlow/releases). 
 - **Light** downloads model weights when first needed and offers the standard model and translation choices.
 - **Offline** bundles Cohere Transcribe 2 Nano for local transcription in 14 languages. It works without a network connection or a Python installation.
 
-Run the Windows x64 installer, drag the Mac app from its DMG into Applications, or make the Linux x86_64 AppImage executable and run it. Mac downloads are available for Apple Silicon and Intel.
+Run the Windows x64 installer, drag the Mac app from its DMG into Applications, or make the Linux x86_64 AppImage executable and run it. Mac downloads are available for Apple Silicon and Intel. Arch and EndeavourOS also have [pacman and portable archive options](docs/linux.md).
 
 Choose your audio source, spoken language, and any number of translation targets in Settings. Each target has its own caption lane. Settings opens by default in windowed mode. In full screen, open it from the View menu. Stop interrupts processing, and model loading shows its current stage and elapsed time.
 

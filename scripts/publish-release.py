@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -21,11 +22,21 @@ RELEASE_ASSETS = (
     'CaptionFlow-macOS-x86_64-Offline.dmg',
     'CaptionFlow-Linux-x86_64.AppImage',
     'CaptionFlow-Linux-x86_64-Offline.AppImage',
+    'CaptionFlow-Linux-x86_64.tar.gz',
+    'PKGBUILD',
 )
 
 
-def validate(directory, notes):
-    assets = [directory / name for name in RELEASE_ASSETS]
+def asset_names(names, version):
+    pattern = rf'captionflow-bin-{re.escape(version)}-[0-9]+(?:\.[0-9]+)?-x86_64\.pkg\.tar\.zst'
+    packages = [name for name in names if re.fullmatch(pattern, name)]
+    if len(packages) != 1:
+        raise ValueError(f'Expected exactly one Arch pacman package for CaptionFlow {version}')
+    return (*RELEASE_ASSETS, packages[0])
+
+
+def validate(directory, notes, version):
+    assets = [directory / name for name in asset_names((path.name for path in directory.iterdir()), version)]
     missing = [path.name for path in assets if not path.is_file() or path.stat().st_size == 0]
     if missing:
         raise ValueError('Missing or empty release assets: ' + ', '.join(missing))
@@ -33,21 +44,26 @@ def validate(directory, notes):
         raise ValueError('Release notes must stay under 100 words and 1,000 characters')
     if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip():
         raise ValueError('Commit all release changes before publishing')
-    lines=[]
+    digests = {}
     for path in assets:
-        with path.open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
-        lines.append(f'{digest}  {path.name}\n')
-    checksums=directory/'SHA256SUMS.txt'; checksums.write_text(''.join(lines))
+        with path.open('rb') as stream:
+            digests[path.name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    archive_digest = digests['CaptionFlow-Linux-x86_64.tar.gz']
+    recipe = (directory / 'PKGBUILD').read_text().splitlines()
+    if f'pkgver={version}' not in recipe or f"sha256sums=('{archive_digest}')" not in recipe:
+        raise ValueError('PKGBUILD must pin the matching release version and portable archive checksum')
+    checksums = directory / 'SHA256SUMS.txt'
+    checksums.write_text(''.join(f'{digest}  {name}\n' for name, digest in digests.items()))
     return assets + [checksums]
 
 
-def verify_uploaded_assets(checksums, assets):
+def verify_uploaded_assets(checksums, assets, version):
     expected = {}
     for line in checksums.read_text().splitlines():
         digest, name = line.split(maxsplit=1)
         expected[name] = 'sha256:' + digest
-    if set(expected) != set(RELEASE_ASSETS):
-        raise ValueError('Checksums must cover both editions on every supported platform')
+    if set(expected) != set(asset_names(expected, version)):
+        raise ValueError('Checksums must cover every release package')
     expected[checksums.name] = 'sha256:' + hashlib.sha256(checksums.read_bytes()).hexdigest()
     uploaded = {item['name']: item['digest'] for item in assets if item['state'] == 'uploaded'}
     if uploaded != expected or len(assets) != len(expected):
@@ -62,15 +78,15 @@ if __name__ == '__main__':
     modes.add_argument('--publish',action='store_true')
     modes.add_argument('--verify-uploaded',type=Path,help='Verify GitHub asset JSON against SHA256SUMS.txt')
     args=parser.parse_args()
+    version=json.loads((ROOT/'Sources/CaptionFlow/Resources/worker/release.json').read_text())['version']
     if args.verify_uploaded:
-        verify_uploaded_assets(args.directory/'SHA256SUMS.txt', json.loads(args.verify_uploaded.read_text())['assets'])
+        verify_uploaded_assets(args.directory/'SHA256SUMS.txt', json.loads(args.verify_uploaded.read_text())['assets'], version)
         print('Complete draft asset set verified')
         raise SystemExit(0)
     if args.notes is None:
         parser.error('--notes is required for release preflight')
-    version=json.loads((ROOT/'Sources/CaptionFlow/Resources/worker/release.json').read_text())['version']
     tag='v'+version
-    assets=validate(args.directory.resolve(),args.notes.read_text())
+    assets=validate(args.directory.resolve(),args.notes.read_text(),version)
     print(f'{tag}: '+', '.join(path.name for path in assets))
     if args.publish:
         head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
@@ -81,5 +97,5 @@ if __name__ == '__main__':
                         '--notes-file',str(args.notes.resolve()),'--draft',*[str(path) for path in assets]],check=True)
         # A failed upload leaves a draft. A partial release never becomes latest.
         release=json.loads(subprocess.check_output(['gh','release','view',tag,'--repo',REPO,'--json','assets'],text=True))
-        verify_uploaded_assets(assets[-1], release['assets'])
+        verify_uploaded_assets(assets[-1], release['assets'], version)
         subprocess.run(['gh','release','edit',tag,'--repo',REPO,'--draft=false','--latest'],check=True)

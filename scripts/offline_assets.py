@@ -25,13 +25,29 @@ RUNTIMES = {
 }
 
 
-def stage(data, platform, cache):
+def stage_runtime(payload, platform, cache):
     library, digest = RUNTIMES[platform]
     archive_name = f"transcribe-native-{VERSION}-{platform}.tar.gz"
     archive = download(
         f"https://github.com/handy-computer/transcribe.cpp/releases/download/v{VERSION}/{archive_name}",
         cache / archive_name, digest,
     )
+
+    runtimes = payload / "runtimes"
+    runtimes.mkdir()
+    with tarfile.open(archive) as source:
+        source.extractall(runtimes, filter="data")
+    runtime = runtimes / f"transcribe-{VERSION}-{platform}"
+    (runtimes / f"transcribe-native-{platform}").rename(runtime)
+    # Linux Offline uses CPU without a Vulkan driver.
+    for plugin in runtime.glob("*ggml-vulkan*"):
+        plugin.unlink()
+    if not (runtime / library).is_file():
+        raise ValueError(f"{archive_name} is missing {library}")
+    (runtime / ".complete").write_text(archive_name + "\n", encoding="utf-8")
+
+
+def stage(data, platform, cache):
     model = download(
         f"https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/{MODEL_REVISION}/{MODEL}",
         cache / MODEL, MODEL_DIGEST,
@@ -47,18 +63,8 @@ def stage(data, platform, cache):
         models = payload / "models"
         models.mkdir(parents=True)
         shutil.copy2(model, models)
-        runtimes = payload / "runtimes"
-        runtimes.mkdir()
-        with tarfile.open(archive) as source:
-            source.extractall(runtimes, filter="data")
-        runtime = runtimes / f"transcribe-{VERSION}-{platform}"
-        (runtimes / f"transcribe-native-{platform}").rename(runtime)
-        # Portable Offline uses CPU on Linux and Windows without a Vulkan driver.
-        for plugin in runtime.glob("*ggml-vulkan*"):
-            plugin.unlink()
-        if not (runtime / library).is_file():
-            raise ValueError(f"{archive_name} is missing {library}")
-        (runtime / ".complete").write_text(archive_name + "\n", encoding="utf-8")
+        if platform != "windows-x86_64-cpu-vulkan":
+            stage_runtime(payload, platform, cache)
         licenses = payload / "licenses"
         licenses.mkdir()
         shutil.copy2(license_path, licenses)

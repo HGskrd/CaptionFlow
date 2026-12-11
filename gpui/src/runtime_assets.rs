@@ -41,6 +41,7 @@ pub const HY_MT2_MODEL: ModelSpec = ModelSpec {
     sha256: "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
 };
 
+pub const NANO_CPU_RUNTIME: &str = "captionflow-nano-cpu";
 pub const COHERE_VERSION: &str = "0.6.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,7 +81,7 @@ impl CohereModel {
         }
     }
 
-    fn weights(self) -> &'static ModelSpec {
+    pub fn weights(self) -> &'static ModelSpec {
         match self {
             Self::Nano => &ModelSpec {
                 repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",

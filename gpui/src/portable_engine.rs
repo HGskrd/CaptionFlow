@@ -213,12 +213,17 @@ impl EngineState {
         let Ok(Value::Object(cfg)) = serde_json::from_str::<Value>(&raw) else {
             return false;
         };
-        if self.cohere_only
-            && (cfg.get("speech_backend").and_then(Value::as_str) != Some(CohereModel::Nano.identity())
-                || cfg.get("speech_model").and_then(Value::as_str).is_none()
-                || cfg.get("native_sdk").and_then(Value::as_str).is_none())
-        {
-            return false;
+        if self.cohere_only {
+            let valid_runtime = if cfg!(windows) {
+                cfg.get("speech_runtime").and_then(Value::as_str) == Some(runtime_assets::NANO_CPU_RUNTIME)
+                    && cfg.get("native_sdk").is_none()
+            } else {
+                cfg.get("native_sdk").and_then(Value::as_str).is_some()
+            };
+            if !valid_runtime || cfg.get("speech_backend").and_then(Value::as_str) != Some(CohereModel::Nano.identity())
+                || cfg.get("speech_model").and_then(Value::as_str).is_none() {
+                return false;
+            }
         }
         if let Some(cache) = cfg.get("cache_dir").and_then(Value::as_str) {
             let expected = self.data.join("models");
@@ -1830,7 +1835,21 @@ fn run_setup_job(
                 s.dirty = true;
             };
             let run_for = |candidate: &str| -> Result<(), String> {
-                let cfg = if let Some(model) = cohere {
+                let cfg = if cfg!(windows) && cohere_only {
+                    let weights = CohereModel::Nano.weights();
+                    let model = asset_root.join("models").join(weights.file);
+                    progress("Verifying bundled Cohere Nano weights…");
+                    if runtime_assets::sha256_file(&model)? != weights.sha256 {
+                        return Err("Bundled Cohere Nano model checksum mismatch.".into());
+                    }
+                    json!({
+                        "type": "configure", "speech_backend": CohereModel::Nano.identity(),
+                        "speech_identity": CohereModel::Nano.identity(),
+                        "speech_runtime": runtime_assets::NANO_CPU_RUNTIME,
+                        "speech_model": model, "native_backend": "cpu", "gpu": -1,
+                        "cache_dir": data.join("models"), "allow_downloads": false,
+                    })
+                } else if let Some(model) = cohere {
                     let mut cfg = runtime_assets::install_cohere(
                         asset_root, model, candidate, allow_network && !cohere_only, &cancelled, &progress,
                     )?;

@@ -57,7 +57,7 @@ def stage(payload, binaries, cache):
         "CaptionFlow Cohere Offline for Windows x64\n\n"
         "Open CaptionFlow Cohere Offline from the Start menu and click Start listening. "
         "The app verifies the bundled Cohere Transcribe 2 Nano model on first launch. "
-        "Transcription runs locally on the CPU. This edition has no translation, "
+        "The CaptionFlow speech engine runs locally on the CPU. This edition has no translation, "
         "model downloads, diagnostics uploads, or automatic updates.\n",
         encoding="utf-8",
     )

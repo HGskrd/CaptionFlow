@@ -162,7 +162,8 @@ def verify_worker(worker, configuration):
     if result.returncode:
         raise RuntimeError(f"Transcription fixture failed: {result.stdout!r} {result.stderr!r}")
     events = [json.loads(line) for line in result.stdout.splitlines()]
-    assert any(event.get("engine") == "cohere_nano" and event.get("backend") == "cpu" for event in events), events
+    assert any(event.get("engine") == "cohere_nano" and event.get("backend") == "cpu"
+               and event.get("runtime_version") == "captionflow-nano-cpu" for event in events), events
     assert not any(event["type"] in {"translation", "error"} for event in events), events
     assert any(event["type"] == "source" and not event["final"] for event in events), events
     text = " ".join(event["text"] for event in events if event["type"] == "source" and event["final"])
@@ -181,7 +182,7 @@ def main():
     models = list(install.rglob("*.gguf"))
     assert [model.name for model in models] == ["cohere-transcribe-2.0-nano-Q4_K_M.gguf"], models
     assert not list(install.rglob("llama*.dll")) and not (install / "python").exists()
-    assert not list(install.rglob("ggml-vulkan.dll"))
+    assert not list(install.rglob("ggml*.dll")) and not list(install.rglob("transcribe.dll"))
     for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
         assert (install / name).is_file(), name
     assert not (data / "models").exists(), "The model should be loaded in place"
@@ -206,6 +207,7 @@ def main():
             process.wait(timeout=10)
         assert configuration_path.exists(), ("Bundled model was not verified", list(data.glob("*")))
         configuration = json.loads(configuration_path.read_bytes())
+        assert configuration["speech_runtime"] == "captionflow-nano-cpu" and "native_sdk" not in configuration
         assert configuration["allow_downloads"] is False
         assert not configuration.get("translation_model") and not configuration.get("llama_server")
         assert Path(configuration["speech_model"]).samefile(models[0])

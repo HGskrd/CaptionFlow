@@ -6,6 +6,7 @@
 
 mod cohere;
 mod inbox;
+mod nano;
 mod nemo;
 #[path = "../runtime_assets.rs"]
 mod runtime_assets;
@@ -159,6 +160,23 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         return Err("Expected a configuration message.".into());
     }
 
+    let first_party = cfg["speech_runtime"].as_str() == Some(runtime_assets::NANO_CPU_RUNTIME);
+    if first_party
+        && (cfg["speech_backend"] != CohereModel::Nano.identity()
+            || cfg["native_backend"] != "cpu"
+            || cfg["targets"]
+                .as_array()
+                .is_some_and(|targets| !targets.is_empty())
+            || cfg["speech_model"]
+                .as_str()
+                .and_then(CohereModel::from_repo)
+                .is_some())
+    {
+        return Err(
+            "CaptionFlow Nano requires bundled Nano weights and CPU speech-only configuration."
+                .into(),
+        );
+    }
     // Native managed runtime resolution (zero-Python first-run download & verification).
     if cfg.get("speech_model").and_then(Value::as_str) == Some(runtime_assets::NEMOTRON_MODEL.repo)
         && cfg
@@ -286,11 +304,13 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         }
     }
 
-    let native_sdk = cfg
-        .get("native_sdk")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Missing native_sdk in configuration.".to_owned())?;
+    let sdk_path = || {
+        cfg["native_sdk"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(expand_tilde)
+            .ok_or("Missing native_sdk in configuration.")
+    };
     let speech_model = cfg
         .get("speech_model")
         .and_then(Value::as_str)
@@ -322,23 +342,30 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         .unwrap_or(false);
     let cache_dir = cfg.get("cache_dir").and_then(Value::as_str);
 
-    let mut cohere = None;
+    let mut cohere: Option<SpeechDecoder> = None;
     let mut nemotron = None;
     let cohere_variant = cfg["speech_backend"]
         .as_str()
         .and_then(CohereModel::from_identity);
     if let Some(variant) = cohere_variant {
         proto.status(&format!("Loading {}…", variant.label()));
-        cohere = Some(CohereRecognizer::new(
-            &expand_tilde(native_sdk),
-            &expand_tilde(speech_model),
-            &native_backend,
-            &source_language,
-        )?);
+        if first_party {
+            cohere = Some(SpeechDecoder::Nano(nano::Recognizer::load(
+                &expand_tilde(speech_model),
+                &source_language,
+            )?));
+        } else {
+            cohere = Some(SpeechDecoder::External(CohereRecognizer::new(
+                &sdk_path()?,
+                &expand_tilde(speech_model),
+                &native_backend,
+                &source_language,
+            )?));
+        }
     } else {
         proto.status("Loading Nemotron Native…");
         nemotron = Some(NemoRecognizer::new(
-            &expand_tilde(native_sdk),
+            &sdk_path()?,
             &expand_tilde(speech_model),
             gpu,
             right_context,
@@ -506,7 +533,7 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
             None => "nemotron_native",
         },
         "backend": native_backend,
-        "runtime_version": nemotron.as_ref().map_or(runtime_assets::COHERE_VERSION, |model| model.version.as_str()),
+        "runtime_version": if first_party { runtime_assets::NANO_CPU_RUNTIME } else { nemotron.as_ref().map_or(runtime_assets::COHERE_VERSION, |model| model.version.as_str()) },
         "runtime_details": Value::Null,
         "translation_gpu_layers": translations.as_ref().and_then(|t| t.gpu_layers()),
         "streaming": cohere.is_none(),
@@ -631,9 +658,22 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
     Ok(())
 }
 
+enum SpeechDecoder {
+    Nano(nano::Recognizer),
+    External(CohereRecognizer),
+}
+impl SpeechDecoder {
+    fn transcribe(&mut self, audio: &[f32]) -> Result<String, String> {
+        match self {
+            Self::Nano(model) => model.transcribe(audio),
+            Self::External(model) => model.transcribe(audio),
+        }
+    }
+}
+
 fn run_cohere(
     inbox: &AudioInbox,
-    model: &mut CohereRecognizer,
+    model: &mut SpeechDecoder,
     draft_interval: usize,
     dictation: bool,
     publish: &mut impl FnMut(u64, &str, bool, f64, Option<f64>) -> Result<(), String>,

@@ -57,6 +57,10 @@ FunctionEnd
 Section "${PRODUCT}"
   SetOutPath "$INSTDIR"
   File /r "${PAYLOAD_GLOB}"
+!ifdef COHERE_OFFLINE
+  ; An upgrade can leave the previous edition's bundled inference DLLs behind.
+  RMDir /r "$INSTDIR\portable\data\runtimes\transcribe-0.6.0-windows-x86_64-cpu-vulkan"
+!endif
   CreateDirectory "$SMPROGRAMS\${PRODUCT}"
   CreateShortCut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\CaptionFlowGPUI.exe" "" "$INSTDIR\portable\resources\CaptionFlow.ico"
   WriteRegStr HKCU "Software\${PRODUCT}" "InstallDir" "$INSTDIR"

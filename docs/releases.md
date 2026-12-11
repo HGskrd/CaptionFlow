@@ -32,6 +32,10 @@ Upload the ZIP files to `/var/lib/captionflow/releases` on `hetzner`, owned by `
 
 The Cloudflare tunnel carries HTTP traffic; the `hetzner` SSH alias connects directly to the origin. SSH is rate limited, so reuse a connection with `ControlMaster=auto`, `ControlPersist=600` and `ControlPath=/tmp/captionflow-updates-%C` for SSH, SCP and rsync. Production HTTP checks must send the app's `User-Agent: CaptionFlow-Updater`; Cloudflare can reject the default Python user agent even while app requests succeed.
 
+## Optional Mac distribution signing
+
+For a Developer ID build, set `CAPTIONFLOW_SIGNING_IDENTITY` to the Developer ID Application identity and `CAPTIONFLOW_NOTARY_PROFILE` to an existing notarytool Keychain profile before running the Mac release script. This enables hardened runtime signing and timestamping, submits both editions for notarization and validates the stapled DMGs before checksums are generated. The submission sends distribution packages to Apple. Use only for an authorized release. Verify both bundled Python and native inference on clean machines. Local development signatures are unsuitable for public distribution.
+
 ## Windows publisher signing
 
 The workflow supports [Microsoft Artifact Signing](https://github.com/Azure/artifact-signing-action) using GitHub OIDC. No signing account is configured yet. The Ed25519 update signature authenticates updates; Windows also needs a trusted publisher signature for its publisher display.

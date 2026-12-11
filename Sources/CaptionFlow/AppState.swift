@@ -98,6 +98,7 @@ final class AppState: ObservableObject {
         if preferences.effectiveTranslationModel == Preferences.hyMT2GGUFTranslationModel {
             return "Hy-MT2 · GGUF · native Metal · zero Python"
         }
+        if preferences.translationModel == Preferences.hyMT3TranslationModel { return "Hy-MT3 · 1.8B · experimental MLX translation" }
         if preferences.translationModel == Preferences.hyMT2TranslationModel {
             return "Hy-MT2 · about 1.02 GB · translation-specific · 33 languages"
         }
@@ -134,9 +135,10 @@ final class AppState: ObservableObject {
             }
         }
     }
+    var processingProfile = "Automatic"
     private var workerConfiguration: [String: Any] {
         [
-            "type": "configure", "speech_model": preferences.effectiveSpeechModel,
+            "type": "configure", "profile": processingProfile, "speech_model": preferences.effectiveSpeechModel,
             "diarization_model": preferences.diarizationModel ?? "",
             "translation_model": preferences.effectiveTranslationModel, "targets": preferences.displayMode == .original ? [] : preferences.targets,
             "source_language": preferences.effectiveSourceLanguage, "allow_downloads": WorkerBridge.offlineAssets == nil && preferences.allowDownloads,
@@ -178,7 +180,7 @@ final class AppState: ObservableObject {
         if let onTranscriptEvent {
             let source = file.map { $0.lastPathComponent } ?? preferences.source.rawValue
             let date = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short)
-            onTranscriptEvent(["type": "begin", "source": source, "date": date])
+            onTranscriptEvent(["type": "begin", "source": source, "date": date, "language": preferences.effectiveSourceLanguage, "targets": preferences.displayMode == .original ? [] : preferences.targets])
         }
         bridge.onEvent = { [weak self] event in
             DispatchQueue.main.async {
@@ -204,7 +206,7 @@ final class AppState: ObservableObject {
         case "status":
             if !stopping {
                 phase = event["message"] as? String ?? phase
-                if phase.hasPrefix("Speaker detection") { community.status = phase }
+                if phase.hasPrefix("Speaker detection") || phase.hasPrefix("Translation ") { community.status = phase }
             }
         case "ready":
             guard !stopping else { return }
@@ -446,7 +448,7 @@ final class AppState: ObservableObject {
     }
     private func fail(_ message: String) {
         session = UUID(); captureTask?.cancel(); captureTask = nil
-        if worker != nil { onTranscriptEvent?(["type": "end"]) }
+        if worker != nil { onTranscriptEvent?(["type": "interrupted"]) }
         worker?.stop(); worker = nil
         let oldAudio = audio; audio = nil
         busy = false; listening = false; stopping = false
@@ -488,12 +490,20 @@ final class AppState: ObservableObject {
         if let window { alert.beginSheetModal(for: window, completionHandler: handle) }
         else { handle(alert.runModal()) }
     }
+    private var cancelledDrain = false
+    func finishNow() {
+        guard worker != nil else { return }
+        stop()
+        cancelledDrain = true
+        worker?.stop()
+    }
     func stop() {
         finishSession(fileEnded: false)
     }
     private func finishSession(fileEnded: Bool) {
         guard !stopping else { return }
         guard let bridge = worker else { return }
+        cancelledDrain = false
         stopping = true; busy = false; listening = false; phase = "Finishing retained captions…"
         let fileTask = isFileSession ? captureTask : nil
         captureTask?.cancel(); captureTask = nil
@@ -509,8 +519,9 @@ final class AppState: ObservableObject {
                     DispatchQueue.main.async { continuation.resume() }
                 }
                 guard session == id else { return }
-                onTranscriptEvent?(["type": "end"])
+                onTranscriptEvent?(["type": cancelledDrain ? "interrupted" : "end"])
                 session = UUID(); worker = nil; stopping = false; stopTask = nil
+                if cancelledDrain { phase = "Stopped · unfinished processing cancelled"; return }
                 phase = fileEnded ? (revision < 0 ? "No speech detected" : "File transcription complete") : "Stopped"
             } catch {
                 guard session == id else { return }
@@ -519,10 +530,10 @@ final class AppState: ObservableObject {
                     fail("Could not finish transcribing the audio file. " + error.localizedDescription)
                     return
                 }
-                onTranscriptEvent?(["type": "end"])
+                onTranscriptEvent?(["type": "interrupted"])
                 bridge.stop(); session = UUID(); worker = nil; stopping = false; stopTask = nil
                 phase = "Stopped · unfinished processing cancelled"
-                community.status = "Stopped after the three-second processing limit. Captions already displayed are kept."
+                community.status = error.localizedDescription + " Captions already displayed are kept."
             }
         }
     }

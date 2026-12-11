@@ -37,6 +37,8 @@ struct QueueState {
     error: Option<String>,
 }
 
+type AudioObserver = Arc<dyn Fn(&[f32]) + Send + Sync>;
+
 pub struct AudioInbox {
     threshold: f32,
     dictation: bool,
@@ -45,7 +47,7 @@ pub struct AudioInbox {
     condvar: Condvar,
     frames: Mutex<SegmentationState>,
     ranges: Mutex<VecDeque<(u64, f64, f64)>>,
-    observer: Option<Arc<dyn Fn(&[f32]) + Send + Sync>>,
+    observer: Option<AudioObserver>,
     on_speech_activity: Option<Arc<dyn Fn() + Send + Sync>>,
     last_activity: Mutex<Option<Instant>>,
 }
@@ -63,7 +65,7 @@ impl AudioInbox {
     pub fn new(
         threshold: f32,
         dictation: bool,
-        observer: Option<Arc<dyn Fn(&[f32]) + Send + Sync>>,
+        observer: Option<AudioObserver>,
         on_speech_activity: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         Self {
@@ -171,7 +173,10 @@ impl AudioInbox {
             let end_sec = seg.total_samples as f64 / SAMPLE_RATE as f64;
             {
                 let mut ranges = self.ranges.lock().unwrap();
-                if let Some(existing) = ranges.iter_mut().rev().find(|(id, _, _)| *id == current_utt)
+                if let Some(existing) = ranges
+                    .iter_mut()
+                    .rev()
+                    .find(|(id, _, _)| *id == current_utt)
                 {
                     existing.1 = start_sec;
                     existing.2 = end_sec;

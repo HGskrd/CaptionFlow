@@ -1,0 +1,99 @@
+{
+  "hardware": "Apple M4 Pro",
+  "date": "2026-12-11",
+  "units": "seconds unless specified",
+  "synthetic": true,
+  "initial_whisper_small_fr_en": {
+    "hy_mt2": {
+      "audio_seconds": 25.0,
+      "source_final_lag_p95": 0.265392208006233,
+      "translation_final_lag_p95": 0.5714074999559671,
+      "first_text_seconds": 0.88,
+      "matched_translations": 2
+    },
+    "hy_mt3": {
+      "audio_seconds": 25.0,
+      "source_final_lag_p95": 0.2625995420385152,
+      "translation_final_lag_p95": 0.5677529580425471,
+      "first_text_seconds": 0.863,
+      "matched_translations": 2
+    }
+  },
+  "intermediate_whisper_small_hy_mt3_fr_en_de_es": {
+    "source_final_lag_p95": 0.6375044579617679,
+    "translation_final_lag_p95": 2.875096166972071,
+    "first_word_stabilization_p95": 11.21715266595129,
+    "normalized_erasure": 1.2653985507246377,
+    "matched_translations": 15,
+    "max_backlog_seconds": 0.6,
+    "audio_seconds": 61.0,
+    "input_rate": 1,
+    "first_text_seconds": 0.896,
+    "source_events": 91,
+    "final_lag_seconds": [
+      0.579,
+      0.6,
+      0.522,
+      0.638,
+      0.573
+    ],
+    "source_drain_seconds": 0,
+    "translation_drain_seconds": 1.098,
+    "completed_translations": 15,
+    "decoded_translation_revisions": 189
+  },
+  "final_fr_synthetic": {
+    "nemotron_metal": {
+      "source_final_lag_p95": 0.062389333033934236,
+      "translation_final_lag_p95": null,
+      "first_word_stabilization_p95": 4.570859833038412,
+      "normalized_erasure": 1.0103092783505154,
+      "matched_translations": 0,
+      "max_backlog_seconds": 0.4,
+      "audio_seconds": 6.163875,
+      "input_rate": 1,
+      "first_text_seconds": 1.297,
+      "source_events": 16,
+      "final_lag_seconds": [
+        0.062
+      ],
+      "source_drain_seconds": 0,
+      "translation_drain_seconds": null,
+      "completed_translations": 0,
+      "decoded_translation_revisions": 0,
+      "word_error_rate": 0.1111111111111111
+    },
+    "whisper_small_hy_mt3_en_de": {
+      "source_final_lag_p95": 0.15497887507081032,
+      "translation_final_lag_p95": 0.6446279580704868,
+      "first_word_stabilization_p95": 0.0,
+      "normalized_erasure": 0.14130434782608695,
+      "matched_translations": 2,
+      "max_backlog_seconds": 0,
+      "audio_seconds": 6.163875,
+      "input_rate": 1,
+      "first_text_seconds": 0.901,
+      "source_events": 9,
+      "final_lag_seconds": [
+        0.155
+      ],
+      "source_drain_seconds": 0,
+      "translation_drain_seconds": 0.246,
+      "completed_translations": 2,
+      "decoded_translation_revisions": 18,
+      "word_error_rate": 0.1111111111111111
+    }
+  },
+  "offline_scoring_example": {
+    "candidates": [
+      "eight",
+      "nine"
+    ],
+    "reference": "nine",
+    "best_index": 1,
+    "mean_log_probabilities": [
+      -2.075444459915161,
+      -0.6816769242286682
+    ]
+  }
+}

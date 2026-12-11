@@ -54,6 +54,7 @@ struct Preferences: Codable {
     static let qwen25TranslationModel = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
     static let qwen35TranslationModel = "mlx-community/Qwen3.5-0.8B-MLX-4bit"
     static let qwen35TwoBTranslationModel = "mlx-community/Qwen3.5-2B-MLX-4bit"
+    static let hyMT3TranslationModel = "netprojects/Hy-MT3-1.8B-MLX-4bit"
     static let hyMT2TranslationModel = "mlx-community/Hy-MT2-1.8B-4bit"
     static let hyMT2GGUFTranslationModel = "tencent/Hy-MT2-1.8B-GGUF"
     var typeface = "System"

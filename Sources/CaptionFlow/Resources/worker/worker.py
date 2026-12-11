@@ -21,12 +21,18 @@ from voxtral_stream import prepare_voxtral_model, run_voxtral_stream
 
 PROTOCOL = sys.stdout
 OUTPUT_LOCK = threading.Lock()
+SESSION_ID = f"{os.getpid()}-{time.time_ns()}"
+STARTED = time.monotonic()
+SEQUENCE = 0
 # Libraries may print; keep the protocol channel clean.
 sys.stdout = sys.stderr
 
 
 def emit(kind, **fields):
+    global SEQUENCE
     with OUTPUT_LOCK:
+        SEQUENCE += 1
+        fields.update(session_id=SESSION_ID, sequence=SEQUENCE, elapsed_ms=int((time.monotonic()-STARTED)*1000))
         PROTOCOL.write(json.dumps({"type": kind, **fields}, ensure_ascii=False) + "\n")
         PROTOCOL.flush()
 
@@ -59,7 +65,9 @@ def resolve_model(value, cache_dir, allow_downloads):
 
     emit("status", message=("Checking / downloading " if allow_downloads else "Opening cached ") + value + "…")
     try:
-        return snapshot_download(value, cache_dir=cache_dir, local_files_only=not allow_downloads, tqdm_class=DownloadProgress,
+        revision = ("eadbf9119bb7282c88b88d1b5c2472304024982f"
+                    if value == "netprojects/Hy-MT3-1.8B-MLX-4bit" else None)
+        return snapshot_download(value, revision=revision, cache_dir=cache_dir, local_files_only=not allow_downloads, tqdm_class=DownloadProgress,
                                  allow_patterns=["*.json", "*.safetensors", "*.npz", "*.model", "*.txt", "*.tiktoken", "*.jinja"])
     except Exception as exc:
         if not allow_downloads:
@@ -304,6 +312,7 @@ class TranslationDispatcher:
         self.dictation = dictation
         self.condition = threading.Condition()
         self.jobs = collections.deque()
+        self.warned = False
         self.closed = False
         self.error = None
         self.ready = threading.Event()
@@ -315,6 +324,8 @@ class TranslationDispatcher:
 
     def submit(self, utterance, text, language, revision, final):
         with self.condition:
+            if self.error:
+                return
             # A newer hypothesis supersedes an unstarted hypothesis for the
             # same utterance. Final hypotheses are always retained.
             if self.jobs and self.jobs[-1][0] == utterance and not self.jobs[-1][4]:
@@ -325,7 +336,11 @@ class TranslationDispatcher:
             while not self.dictation and len(self.jobs) > 8:
                 removable = next((i for i, job in enumerate(self.jobs) if not job[4]), None)
                 if removable is None:
-                    raise RuntimeError("Translation cannot keep up: eight completed captions are pending. Reduce translation languages or use a faster profile.")
+                    self.jobs.pop()
+                    if not self.warned:
+                        emit("status", message="Translation incomplete. Original captions continue while translation catches up.")
+                        self.warned = True
+                    return
                 del self.jobs[removable]
             self.condition.notify()
 
@@ -366,13 +381,18 @@ class TranslationDispatcher:
                     job = self.jobs.popleft()
                     speech_wait_deadline = None
                     next_partial = now + self.partial_interval
-                utterance, text, language, revision, _ = job
+                utterance, text, language, revision, final = job
                 for target in self.targets:
+                    if not final and (self.speech_backlog() > 3200 or self.jobs):
+                        break
                     self.translator.translate(text, target, language, revision, str(utterance))
         except Exception as exc:
             self.error = exc
             self.ready.set()
-            emit("error", message=f"Translation failed: {exc}")
+            if self.dictation:
+                emit("error", message=f"Translation failed: {exc}")
+            else:
+                emit("status", message=f"Translation unavailable. Original captions continue. {exc}")
 
     def finish(self):
         with self.condition:
@@ -462,9 +482,19 @@ def configure_managed_runtime(configuration, progress):
     native_translation = bool(configuration.get("targets")) and (
         intel or configuration.get("translation_model") == "tencent/Hy-MT2-1.8B-GGUF"
     )
-    managed = install(Path(configuration["cache_dir"]).parent, "cpu" if intel else "metal",
-                      translation=native_translation,
-                      allow_network=configuration.get("allow_downloads", False), progress=progress)
+    def setup(translation):
+        return install(Path(configuration["cache_dir"]).parent, "cpu" if intel else "metal",
+                       translation=translation, allow_network=configuration.get("allow_downloads", False),
+                       progress=progress)
+    try:
+        managed = setup(native_translation)
+    except Exception as error:
+        if not native_translation or configuration.get("dictation"):
+            raise
+        managed = setup(False)
+        configuration["targets"] = []
+        native_translation = False
+        progress(f"Translation unavailable. Original captions continue. {error}")
     keys = ["speech_backend", "native_backend", "native_sdk", "speech_model", "gpu", "nemotron_right_context"]
     if native_translation:
         keys += ["translation_backend", "translation_model_type", "translation_model", "llama_server"]
@@ -527,18 +557,27 @@ def main():
     inbox = AudioInbox(float(configuration.get("silence_threshold", 0.008)),
                        streaming=native or engine == "voxtral_realtime",
                        observer=diarization.feed if diarization else None, dictation=dictation)
+    profile = configuration.get("profile", "Automatic")
+    if profile in ("Battery saver", "Accurate"):
+        configuration["translation_partials"] = False
     translations = None
     if targets:
-        if configuration.get("translation_backend") == "llama":
-            from llama_translation import LlamaTranslator
-            translation_path = configuration["translation_model"]
-            factory = lambda _: LlamaTranslator(configuration, emit, translation_messages)
-        else:
-            translation_path = resolve_model(configuration["translation_model"], cache_dir, allow)
-            factory = PrefixTranslator
-        emit("status", message="Loading translation model…")
-        translations = TranslationDispatcher(translation_path, targets, translator_factory=factory,
-                                             speech_backlog=lambda: inbox.queued_samples, dictation=dictation)
+        try:
+            if configuration.get("translation_backend") == "llama":
+                from llama_translation import LlamaTranslator
+                translation_path = configuration["translation_model"]
+                factory = lambda _: LlamaTranslator(configuration, emit, translation_messages)
+            else:
+                translation_path = resolve_model(configuration["translation_model"], cache_dir, allow)
+                factory = PrefixTranslator
+            emit("status", message="Loading translation model…")
+            translations = TranslationDispatcher(translation_path, targets, translator_factory=factory,
+                                                 partial_interval=0.4 if profile == "Live" else 0.6,
+                                                 speech_backlog=lambda: inbox.queued_samples, dictation=dictation)
+        except Exception as error:
+            if dictation:
+                raise
+            emit("status", message=f"Translation unavailable. Original captions continue. {error}")
     source_language = configuration.get("source_language", "auto")
     reader = threading.Thread(target=inbox.read, daemon=True)
     reader.start()
@@ -556,7 +595,7 @@ def main():
         if diarization and utterance in inbox.utterance_ranges:
             diarization.register(str(utterance), *inbox.utterance_ranges[utterance])
         emit("source", revision=revision, caption_id=str(utterance), text=text,
-             language=language, final=final, latency=latency,
+             language=language, final=final, latency=latency, audio_range=inbox.utterance_ranges.get(utterance),
              backlog_seconds=inbox.queued_samples / 16000, **metadata)
         if translations and (final or configuration.get("translation_partials", configuration.get("native_backend") != "cpu")):
             translations.submit(utterance, text, language, revision, final)
@@ -571,7 +610,7 @@ def main():
         diarization.finish()
     if translations:
         translations.finish()
-        if translations.error:
+        if dictation and translations.error:
             raise translations.error
     if inbox.error:
         raise RuntimeError(inbox.error)
@@ -584,6 +623,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate)
     try:
         main()
+        emit("session_completed")
     except BrokenPipeError:
         pass
     except Exception as error:

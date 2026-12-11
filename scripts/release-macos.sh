@@ -17,6 +17,15 @@ for ARCH in arm64 x86_64; do
     ARCH="$ARCH" CAPTIONFLOW_OFFLINE=1 APP_ICON="$ART/CaptionFlow.icns" OUTPUT_DIR="$RELEASE_DIR/$ARCH" ./scripts/build-app.sh
     "$PACKAGING_PYTHON" scripts/build-dmg.py --app "$RELEASE_DIR/$ARCH/CaptionFlow Offline.app" --arch "$ARCH" --art "$ART" \
         --output "$RELEASE_DIR/CaptionFlow-macOS-$ARCH-Offline.dmg"
+    if [[ -n "${CAPTIONFLOW_NOTARY_PROFILE:-}" ]]; then
+        for DMG in "$RELEASE_DIR/CaptionFlow-macOS-$ARCH"{,-Offline}.dmg; do
+            codesign --force --timestamp --sign "$CAPTIONFLOW_SIGNING_IDENTITY" "$DMG"
+            xcrun notarytool submit "$DMG" --keychain-profile "$CAPTIONFLOW_NOTARY_PROFILE" --wait
+            xcrun stapler staple "$DMG"
+            xcrun stapler validate "$DMG"
+            spctl --assess --type open --context context:primary-signature --verbose "$DMG"
+        done
+    fi
     "$PACKAGING_PYTHON" scripts/check-macos-dmg.py "$RELEASE_DIR/CaptionFlow-macOS-$ARCH-Offline.dmg" \
         --arch "$ARCH" --offline --output "$RELEASE_DIR/macos-$ARCH-offline-verification.json"
 done

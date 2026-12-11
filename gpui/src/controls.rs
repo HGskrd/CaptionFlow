@@ -574,15 +574,17 @@ impl CaptionFlow {
                                 submit_text.is_empty(),
                                 p,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !submit_text.is_empty() {
-                                    this.custom_language = None;
-                                    this.command(
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if !submit_text.is_empty() {
+                                        this.custom_language = None;
+                                        this.command(
                                         json!({"type":"edit","key":"language","value":submit_text}),
                                         cx,
                                     );
-                                }
-                            })),
+                                    }
+                                },
+                            )),
                         )
                         .child(
                             self.small_button(
@@ -739,6 +741,76 @@ impl CaptionFlow {
             })
     }
 
+    fn audience_settings(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let mut group = div().flex().flex_col().gap_2();
+        for (key, title, values, current) in [
+            ("margin", "Side margins", [0.04, 0.065, 0.10], self.margin),
+            (
+                "scale",
+                "Translation size",
+                [0.8, 1., 1.2],
+                self.translation_scale,
+            ),
+        ] {
+            let buttons = div()
+                .flex()
+                .gap_1()
+                .children(values.into_iter().map(|value| {
+                    let label = format!("{}%", value * 100.);
+                    Self::button(
+                        SharedString::from(format!("{key}-{label}")),
+                        label,
+                        current == value,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if key == "margin" {
+                            this.margin = value;
+                        } else {
+                            this.translation_scale = value;
+                        }
+                        cx.notify();
+                    }))
+                }));
+            group = group.child(title).child(buttons);
+        }
+        group.child(
+            Self::button("audience", "Open audience window", false, false, p)
+                .on_click(cx.listener(|this, _, _, cx| this.open_audience(cx))),
+        )
+    }
+
+    fn pace_settings(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let buttons = ["Automatic", "Live", "Accurate", "Battery saver"]
+            .into_iter()
+            .map(|name| {
+                Self::button(name, name, self.profile == name, self.flag("active"), p).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.flag("active") {
+                            this.profile = name;
+                            cx.notify();
+                        }
+                    }),
+                )
+            });
+        let help = match self.profile {
+            "Live" => "Request earlier Cohere drafts and more frequent live translations.",
+            "Accurate" => "Translate completed phrases only. Speech model stays unchanged.",
+            "Battery saver" => "Reduce Cohere drafts and translate only completed phrases.",
+            _ => {
+                "Follow the selected engine’s defaults and slow down drafts if speech falls behind."
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child("Processing pace")
+            .child(div().flex().flex_wrap().gap_1().children(buttons))
+            .child(div().text_size(px(11.)).text_color(p.muted).child(help))
+    }
+
     pub(super) fn inspector(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let sections = self.state["sections"][self.tab]
             .as_array()
@@ -810,6 +882,8 @@ impl CaptionFlow {
                     .flex()
                     .flex_col()
                     .gap(px(18.))
+                    .when(self.tab == 0, |el| el.child(self.audience_settings(p, cx)))
+                    .when(self.tab == 2, |el| el.child(self.pace_settings(p, cx)))
                     .children(
                         sections
                             .iter()

@@ -102,7 +102,15 @@ impl AudioMixer {
         if samples.is_empty() || samples.len() >= 16_384 {
             return;
         }
-        unsafe { (self.push)(self.handle, source, samples.as_ptr(), samples.len() as i32, start) };
+        unsafe {
+            (self.push)(
+                self.handle,
+                source,
+                samples.as_ptr(),
+                samples.len() as i32,
+                start,
+            )
+        };
     }
 
     fn pull(&mut self, start: f64, out: &mut [f32; FRAME_SAMPLES]) {
@@ -292,7 +300,12 @@ mod platform_capture {
         };
 
         let app_name = CString::new("CaptionFlow").unwrap();
-        let stream_name = CString::new(if source == 0 { "Microphone" } else { "System audio" }).unwrap();
+        let stream_name = CString::new(if source == 0 {
+            "Microphone"
+        } else {
+            "System audio"
+        })
+        .unwrap();
         let dev_name = CString::new(if source == 0 {
             "@DEFAULT_SOURCE@"
         } else {
@@ -601,10 +614,7 @@ mod platform_capture {
                         scratch.resize(num_frames as usize, 0.0);
                     } else {
                         let slice = unsafe {
-                            std::slice::from_raw_parts(
-                                data_ptr as *const f32,
-                                num_frames as usize,
-                            )
+                            std::slice::from_raw_parts(data_ptr as *const f32, num_frames as usize)
                         };
                         scratch.extend_from_slice(slice);
                     }
@@ -637,9 +647,7 @@ mod platform_capture {
 }
 
 fn save_report(
-    diagnostic: &Path,
-    mode: &str,
-    echo: bool,
+    (diagnostic, mode, echo): (&Path, &str, bool),
     status: &str,
     code: Option<&str>,
     elapsed: f64,
@@ -650,7 +658,12 @@ fn save_report(
     let ages: HashMap<String, f64> = metrics
         .seen
         .iter()
-        .map(|(k, t)| (k.to_string(), (t.elapsed().as_secs_f64() * 1000.0).round() / 1000.0))
+        .map(|(k, t)| {
+            (
+                k.to_string(),
+                (t.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
+            )
+        })
         .collect();
     let report = json!({
         "schema": 1,
@@ -710,7 +723,15 @@ fn run(mode: &str, diagnostic: &Path, echo: bool) -> Result<(), String> {
     {
         let st = shared.state.lock().unwrap();
         let stats = shared.mixer.lock().unwrap().stats();
-        save_report(diagnostic, mode, echo, "starting", None, 0.0, 0.0, stats, &st);
+        save_report(
+            (diagnostic, mode, echo),
+            "starting",
+            None,
+            0.0,
+            0.0,
+            stats,
+            &st,
+        );
     }
 
     let mut threads = Vec::new();
@@ -778,9 +799,7 @@ fn run(mode: &str, diagnostic: &Path, echo: bool) -> Result<(), String> {
                 let st = shared.state.lock().unwrap();
                 let stats = shared.mixer.lock().unwrap().stats();
                 save_report(
-                    diagnostic,
-                    mode,
-                    echo,
+                    (diagnostic, mode, echo),
                     "capturing",
                     None,
                     shared.now_secs(),
@@ -807,9 +826,7 @@ fn run(mode: &str, diagnostic: &Path, echo: bool) -> Result<(), String> {
     let stats = shared.mixer.lock().unwrap().stats();
     match &loop_result {
         Ok(()) => save_report(
-            diagnostic,
-            mode,
-            echo,
+            (diagnostic, mode, echo),
             "stopped",
             None,
             shared.now_secs(),
@@ -818,9 +835,7 @@ fn run(mode: &str, diagnostic: &Path, echo: bool) -> Result<(), String> {
             &st,
         ),
         Err(code) => save_report(
-            diagnostic,
-            mode,
-            echo,
+            (diagnostic, mode, echo),
             "failed",
             Some(code),
             shared.now_secs(),
@@ -856,7 +871,9 @@ fn main() -> ExitCode {
         }
     }
     if mode.is_empty() || diagnostic.as_os_str().is_empty() {
-        eprintln!("Usage: CaptionFlowAudio --mode <microphone|system|mixed> --diagnostic <path> [--no-echo]");
+        eprintln!(
+            "Usage: CaptionFlowAudio --mode <microphone|system|mixed> --diagnostic <path> [--no-echo]"
+        );
         return ExitCode::FAILURE;
     }
     match run(&mode, &diagnostic, echo) {

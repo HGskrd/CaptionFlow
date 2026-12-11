@@ -218,7 +218,11 @@ pub fn platform_key() -> &'static str {
     }
 }
 
-pub fn has_local_nemotron_assets(search_roots: &[PathBuf], backend: &str, translation: bool) -> bool {
+pub fn has_local_nemotron_assets(
+    search_roots: &[PathBuf],
+    backend: &str,
+    translation: bool,
+) -> bool {
     let plat = platform_key();
     let key = format!("{plat}-{backend}");
     if nemo_hash(&key).is_none() {
@@ -330,10 +334,7 @@ pub fn download_verified(
         fs::create_dir_all(parent)
             .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     }
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("asset");
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("asset");
     if path.exists() {
         progress(&format!("Verifying {file_name}…"));
         if sha256_file(path)? == expected_sha256 {
@@ -378,7 +379,14 @@ pub fn download_verified(
             return Ok(path.to_path_buf());
         }
         let _ = fs::remove_file(&partial);
-        return download_verified(url, path, expected_sha256, allow_network, cancelled, progress);
+        return download_verified(
+            url,
+            path,
+            expected_sha256,
+            allow_network,
+            cancelled,
+            progress,
+        );
     }
     if status != 200 && status != 206 {
         return Err(format!("Download of {file_name} returned HTTP {status}"));
@@ -631,8 +639,8 @@ pub fn doctor(config: &Value) -> Result<Value, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let raw: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Invalid doctor JSON: {e}"))?;
+    let raw: Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("Invalid doctor JSON: {e}"))?;
     let backend = config
         .get("native_backend")
         .and_then(Value::as_str)
@@ -641,7 +649,9 @@ pub fn doctor(config: &Value) -> Result<Value, String> {
     if features["backend_cuda"].as_bool() != Some(false) {
         return Err("Expected a verified CUDA-free native runtime".into());
     }
-    let backend_flag = features[format!("backend_{backend}")].as_bool().unwrap_or(false);
+    let backend_flag = features[format!("backend_{backend}")]
+        .as_bool()
+        .unwrap_or(false);
     let accel = raw["accelerator_available"].as_bool().unwrap_or(false);
     if backend != "cpu" && (!backend_flag || !accel) {
         return Err(format!(
@@ -683,8 +693,8 @@ pub fn install_nemotron(
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let plat = platform_key();
     let key = format!("{plat}-{backend}");
-    let expected_nemo = nemo_hash(&key)
-        .ok_or_else(|| format!("No pinned CUDA-free NeMo runtime for {key}"))?;
+    let expected_nemo =
+        nemo_hash(&key).ok_or_else(|| format!("No pinned CUDA-free NeMo runtime for {key}"))?;
     let ext = if key.starts_with("windows") {
         "zip"
     } else {
@@ -836,6 +846,36 @@ pub fn install_cohere(
     }))
 }
 
+/// Keep the verified speech configuration usable when optional translation assets fail.
+/// Dictation needs its requested output language and must fail closed.
+pub fn configure_translation(
+    cfg: &mut Value,
+    root: &Path,
+    backend: &str,
+    allow_network: bool,
+    cancelled: &AtomicBool,
+    progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(), String> {
+    let sdk = cfg["native_sdk"]
+        .as_str()
+        .filter(|_| cfg["speech_backend"] == "nemo")
+        .map(Path::new);
+    match install_translation(root, backend, sdk, allow_network, cancelled, progress) {
+        Ok((model, server)) => {
+            cfg["translation_model"] = json!(model);
+            cfg["llama_server"] = json!(server);
+        }
+        Err(e) if cancelled.load(Ordering::Relaxed) || cfg["dictation"] == true => return Err(e),
+        Err(e) => {
+            cfg["translation_warning"] = json!(format!(
+                "Translation unavailable. Original captions continue. {e}"
+            ));
+            cfg["targets"] = json!([]);
+        }
+    }
+    Ok(())
+}
+
 pub fn install_translation(
     root: &Path,
     backend: &str,
@@ -945,7 +985,14 @@ mod tests {
         let expected = sha256_file(&file).unwrap();
         let cancel = AtomicBool::new(false);
 
-        let ok = download_verified("https://example.invalid/x", &file, &expected, false, &cancel, &|_| {});
+        let ok = download_verified(
+            "https://example.invalid/x",
+            &file,
+            &expected,
+            false,
+            &cancel,
+            &|_| {},
+        );
         assert!(ok.is_ok());
 
         let bad = download_verified(
@@ -1015,5 +1062,19 @@ mod tests {
         assert_eq!(fs::read(dst.join("models/a.gguf")).unwrap(), b"ok");
         assert!(!dst.join("models/b.gguf.partial").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_translation_preserves_speech_except_for_dictation() {
+        let dir = temp_dir("translation-offline");
+        let cancel = AtomicBool::new(false);
+        let mut cfg = json!({"speech_model":"local","targets":["French"]});
+        configure_translation(&mut cfg, &dir, "cpu", false, &cancel, &|_| {}).unwrap();
+        assert_eq!(cfg["speech_model"], "local");
+        assert_eq!(cfg["targets"], json!([]));
+        assert!(cfg["translation_warning"].is_string());
+        cfg["dictation"] = json!(true);
+        assert!(configure_translation(&mut cfg, &dir, "cpu", false, &cancel, &|_| {}).is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 }

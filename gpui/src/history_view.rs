@@ -12,11 +12,16 @@ use std::sync::Arc;
 pub(crate) struct HistoryView {
     selection: Option<(Summary, Option<Arc<Transcript>>)>,
     copied: Option<String>,
+    pub query: String,
+    pub rename: Option<String>,
+    pub searching: bool,
+    pub hits: Option<Vec<String>>,
     error: Option<String>,
 }
 
 impl HistoryView {
     fn select(&mut self, summary: Summary) {
+        self.rename = None;
         self.copied = None;
         self.error = None;
         let transcript = match HISTORY.lock().unwrap().open(&summary) {
@@ -27,6 +32,44 @@ impl HistoryView {
             }
         };
         self.selection = Some((summary, transcript));
+    }
+
+    pub fn submit_input(&mut self) {
+        if let Some(name) = self.rename.take() {
+            let Some((summary, _)) = &self.selection else {
+                return;
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                return;
+            }
+            let result = HISTORY.lock().unwrap().rename(&summary.id, name);
+            match result {
+                Ok(s) => self.select(s),
+                Err(e) => self.error = Some(format!("Could not rename session. {e}")),
+            }
+            return;
+        }
+        self.searching = false;
+        let q = self.query.trim().to_lowercase();
+        let h = HISTORY.lock().unwrap();
+        self.hits = (!q.is_empty()).then(|| {
+            h.entries
+                .iter()
+                .filter(|s| h.matches(s, &q))
+                .map(|s| s.id.clone())
+                .collect()
+        });
+        let next = h
+            .entries
+            .iter()
+            .find(|s| self.hits.as_ref().is_none_or(|ids| ids.contains(&s.id)))
+            .cloned();
+        drop(h);
+        self.selection = None;
+        if let Some(s) = next {
+            self.select(s);
+        }
     }
 
     fn copy(&mut self, language: Option<&str>, cx: &mut Context<CaptionFlow>) {
@@ -114,6 +157,63 @@ impl CaptionFlow {
         cx.notify();
     }
 
+    fn export_selected(&self, ext: &'static str, cx: &mut Context<Self>) {
+        let Some((summary, Some(t))) = self
+            .history_view
+            .as_ref()
+            .and_then(|v| v.selection.as_ref())
+        else {
+            return;
+        };
+        let transcript = t.clone();
+        let dir = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let response =
+            cx.prompt_for_new_path(&dir, Some(&format!("CaptionFlow-{}.{}", summary.id, ext)));
+        cx.spawn(async move |this, cx| {
+            let path = match response.await {
+                Ok(Ok(Some(path))) => path,
+                _ => return,
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    use std::io::Write;
+                    let data = transcript.export(ext)?;
+                    let mut options = std::fs::OpenOptions::new();
+                    options.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.mode(0o600);
+                    }
+                    let mut file = options.open(&path)?;
+                    let result = file
+                        .write_all(data.as_bytes())
+                        .and_then(|_| file.sync_all());
+                    if result.is_err() {
+                        drop(file);
+                        let _ = std::fs::remove_file(path);
+                    }
+                    result
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(view) = &mut this.history_view {
+                    view.error = Some(match result {
+                        Ok(()) => "Transcript exported.".to_string(),
+                        Err(e) => format!("Export failed. Choose a new filename. {e}"),
+                    });
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn confirm_transcript_deletion(
         &self,
         summary: &Summary,
@@ -165,11 +265,19 @@ impl CaptionFlow {
 
     pub(crate) fn render_history(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.history_view.as_ref().expect("history is open");
-        let (entries, error) = {
+        let (mut entries, error, private, days) = {
             let history = HISTORY.lock().unwrap();
-            (history.entries.clone(), history.error.clone())
+            (
+                history.entries.clone(),
+                history.error.clone(),
+                history.private,
+                history.retention_days,
+            )
         };
         let has_entries = !entries.is_empty();
+        if let Some(hits) = &view.hits {
+            entries.retain(|s| hits.contains(&s.id));
+        }
         let selection = view.selection.as_ref().map(|(summary, _)| summary);
         let selected = selection.map(|summary| &summary.id);
         let sidebar = div()
@@ -185,6 +293,29 @@ impl CaptionFlow {
             .border_color(p.line)
             .bg(p.panel)
             .overflow_y_scroll()
+            .child(
+                Self::button(
+                    "search-history",
+                    if view.searching {
+                        format!("{}▏", view.query)
+                    } else if view.query.is_empty() {
+                        "Search transcripts…".to_owned()
+                    } else {
+                        format!("Search · {}", view.query)
+                    },
+                    view.searching,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(v) = &mut this.history_view {
+                        v.rename = None;
+                        v.searching = true;
+                        cx.notify();
+                    }
+                })),
+            )
+            .when(entries.is_empty(), |el| el.child("No matching sessions"))
             .children(entries.into_iter().enumerate().map(|(index, summary)| {
                 div()
                     .id(("history-entry", index))
@@ -232,6 +363,51 @@ impl CaptionFlow {
                 .flex_col()
                 .gap_6()
                 .p_6()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Self::button(
+                                "rename-session",
+                                if let Some(name) = &view.rename {
+                                    format!("Name · {name}▏")
+                                } else {
+                                    "Rename…".to_string()
+                                },
+                                view.rename.is_some(),
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(v) = &mut this.history_view {
+                                    v.searching = false;
+                                    v.rename = Some(String::new());
+                                    cx.notify();
+                                }
+                            })),
+                        )
+                        .child("Export")
+                        .children(
+                            ["txt", "md", "json", "srt", "vtt"]
+                                .into_iter()
+                                .filter(|ext| transcript.timed() || !matches!(*ext, "vtt" | "srt"))
+                                .map(|ext| {
+                                    Self::button(ext, ext.to_uppercase(), false, false, p).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.export_selected(ext, cx)
+                                        }),
+                                    )
+                                }),
+                        ),
+                )
+                .when(summary.incomplete, |el| {
+                    el.child(div().text_color(p.muted).child(
+                        "This session was interrupted or has missing captions or translations.",
+                    ))
+                })
                 .when(!transcript.original.is_empty(), |element| {
                     element.child(view.lane(None, &transcript.original, p, cx))
                 })
@@ -268,6 +444,7 @@ impl CaptionFlow {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .px_4()
                     .py_3()
                     .border_b_1()
@@ -282,7 +459,55 @@ impl CaptionFlow {
                         div()
                             .flex()
                             .items_center()
+                            .flex_wrap()
                             .gap_2()
+                            .child(
+                                Self::button(
+                                    "private-session",
+                                    if private {
+                                        "Next session · private"
+                                    } else {
+                                        "Next session · save"
+                                    },
+                                    private,
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |_, _, _, cx| {
+                                        let mut h = HISTORY.lock().unwrap();
+                                        h.private = !h.private;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .when(!private, |el| {
+                                el.child(
+                                    Self::button(
+                                        "history-retention",
+                                        if days == 0 {
+                                            "Keep indefinitely".to_string()
+                                        } else {
+                                            format!("Keep {days} days")
+                                        },
+                                        false,
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| {
+                                            let mut h = HISTORY.lock().unwrap();
+                                            h.retention_days = match h.retention_days {
+                                                0 => 7,
+                                                7 => 30,
+                                                30 => 90,
+                                                _ => 0,
+                                            };
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
                             .when_some(selection.cloned(), |row, summary| {
                                 row.child(
                                     Self::button(

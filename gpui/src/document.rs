@@ -47,8 +47,16 @@ impl PresentationMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stability {
+    Draft,
+    Repeated,
+    Final,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CaptionToken {
+    pub confidence: Stability,
     pub id: u64,
     pub text: String,
     pub caption_id: String,
@@ -142,8 +150,8 @@ fn levenshtein_alignment(old: &[String], new: &[String]) -> Vec<(usize, usize)> 
     for i in 0..=m {
         costs[i * stride] = i;
     }
-    for j in 0..=n {
-        costs[j] = j;
+    for (j, cost) in costs.iter_mut().take(stride).enumerate() {
+        *cost = j;
     }
     for i in 1..=m {
         for j in 1..=n {
@@ -176,7 +184,7 @@ fn levenshtein_alignment(old: &[String], new: &[String]) -> Vec<(usize, usize)> 
     steps
 }
 
-#[derive(Default)]
+#[derive(Clone)]
 pub(crate) struct LiveCaptionDocument {
     utterances: Vec<Utterance>,
     phrase: Vec<CaptionToken>,
@@ -193,7 +201,14 @@ impl LiveCaptionDocument {
     pub(crate) fn new() -> Self {
         Self {
             phrase_revision: -1,
-            ..Self::default()
+            utterances: vec![],
+            phrase: vec![],
+            last_change: None,
+            next_id: 0,
+            phrase_caption_id: String::new(),
+            cleared: false,
+            hidden_token_ids: HashSet::new(),
+            version: 0,
         }
     }
 
@@ -249,11 +264,14 @@ impl LiveCaptionDocument {
         }
 
         let mut identities: HashMap<usize, u64> = HashMap::new();
-        for index in 0..prefix {
-            identities.insert(index, old[index].id);
+        for (index, item) in old.iter().take(prefix).enumerate() {
+            identities.insert(index, item.id);
         }
         for offset in 0..suffix {
-            identities.insert(words.len() - suffix + offset, old[old.len() - suffix + offset].id);
+            identities.insert(
+                words.len() - suffix + offset,
+                old[old.len() - suffix + offset].id,
+            );
         }
 
         let old_middle = &old[prefix..(old.len() - suffix)];
@@ -271,8 +289,8 @@ impl LiveCaptionDocument {
                     new_idx += new_count;
                 }
             } else {
-                for index in 0..old_middle.len().min(new_middle.len()) {
-                    identities.insert(prefix + index, old_middle[index].id);
+                for (index, item) in old_middle.iter().take(new_middle.len()).enumerate() {
+                    identities.insert(prefix + index, item.id);
                 }
             }
         }
@@ -290,6 +308,13 @@ impl LiveCaptionDocument {
                     allocated
                 };
                 CaptionToken {
+                    confidence: if final_text {
+                        Stability::Final
+                    } else if offset < prefix {
+                        Stability::Repeated
+                    } else {
+                        Stability::Draft
+                    },
                     id: token_id,
                     text: word,
                     caption_id: caption_id.clone(),
@@ -452,6 +477,7 @@ impl LiveCaptionDocument {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayoutWord {
+    pub confidence: Stability,
     pub id: String,
     pub text: String,
     pub width: f32,
@@ -602,17 +628,17 @@ impl CaptionLineLayout {
         if font_key != self.previous_font {
             self.measured.clear();
         }
-        let starts: HashSet<String> =
-            if (width - self.previous_width).abs() < f32::EPSILON && font_key == self.previous_font
-            {
-                self.lines
-                    .iter()
-                    .skip(1)
-                    .filter_map(|line| line.words.first().map(|w| w.id.clone()))
-                    .collect()
-            } else {
-                HashSet::new()
-            };
+        let starts: HashSet<String> = if (width - self.previous_width).abs() < f32::EPSILON
+            && font_key == self.previous_font
+        {
+            self.lines
+                .iter()
+                .skip(1)
+                .filter_map(|line| line.words.first().map(|w| w.id.clone()))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         self.previous_width = width;
         self.previous_font = font_key.to_owned();
 
@@ -645,7 +671,7 @@ impl CaptionLineLayout {
             }
         };
 
-        for token in &tokens {
+        for (index, token) in tokens.iter().enumerate() {
             let flat = token.text.replace('\n', " ");
             let ink_width = size_of(flat.trim(), &mut self.measured);
             if ink_width > width {
@@ -668,6 +694,7 @@ impl CaptionLineLayout {
                         }
                         let advance = size_of(&part, &mut self.measured);
                         row.push(LayoutWord {
+                            confidence: token.confidence,
                             id: word_id,
                             text: std::mem::take(&mut part),
                             width: advance,
@@ -692,6 +719,7 @@ impl CaptionLineLayout {
                     }
                     let advance = size_of(&part, &mut self.measured);
                     row.push(LayoutWord {
+                        confidence: token.confidence,
                         id: word_id,
                         text: part,
                         width: advance,
@@ -700,6 +728,24 @@ impl CaptionLineLayout {
                 }
             } else {
                 let word_id = format!("{}:0", token.id);
+                // Keep a short sentence ending with the previous word when both fit a fresh line.
+                if row.len() >= 2
+                    && let Some(next) = tokens.get(index + 1)
+                    && next.caption_id == token.caption_id
+                    && next
+                        .text
+                        .trim_end()
+                        .chars()
+                        .last()
+                        .is_some_and(is_phrase_terminator)
+                    && next.text.trim().chars().count() <= 6
+                {
+                    let pair = size_of(&flat, &mut self.measured)
+                        + size_of(next.text.trim(), &mut self.measured);
+                    if pair <= width && used + pair > width {
+                        flush(&mut rows, &mut row, &mut row_caption_id, &mut used);
+                    }
+                }
                 if !row.is_empty()
                     && ((starts.contains(&word_id)
                         && (rows.is_empty() || used + ink_width > width * 0.8))
@@ -712,6 +758,7 @@ impl CaptionLineLayout {
                 }
                 let advance = size_of(&flat, &mut self.measured);
                 row.push(LayoutWord {
+                    confidence: token.confidence,
                     id: word_id,
                     text: flat,
                     width: advance,
@@ -826,6 +873,7 @@ pub(crate) enum LiveEvent {
     End,
 }
 
+#[derive(Clone)]
 pub(crate) struct LiveState {
     pub session_id: u64,
     pub version: u64,
@@ -904,11 +952,10 @@ impl LiveState {
                 caption_id,
                 speaker_id,
             } => {
-                let changed = self.speakers.get(caption_id).map(String::as_str)
-                    != Some(speaker_id.as_str());
+                let changed =
+                    self.speakers.get(caption_id).map(String::as_str) != Some(speaker_id.as_str());
                 if changed {
-                    self.speakers
-                        .insert(caption_id.clone(), speaker_id.clone());
+                    self.speakers.insert(caption_id.clone(), speaker_id.clone());
                     if self.speakers.len() > MAX_SPEAKERS {
                         let retained: HashSet<String> = self
                             .original
@@ -971,12 +1018,18 @@ mod tests {
         doc.update("Send 15 euros tomorrow.", "a", 1, false, false, now);
         let old = doc.tokens();
         doc.update("Send 50 euros tomorrow.", "a", 2, true, false, now);
-        assert_eq!(doc.plain_text(PresentationMode::Transcript), "Send 50 euros tomorrow.");
+        assert_eq!(
+            doc.plain_text(PresentationMode::Transcript),
+            "Send 50 euros tomorrow."
+        );
         assert_eq!(doc.tokens().first().unwrap().id, old.first().unwrap().id);
         assert_eq!(doc.tokens().last().unwrap().id, old.last().unwrap().id);
         // Stale revision is ignored.
         doc.update("wrong stale", "a", 1, true, false, now);
-        assert_eq!(doc.plain_text(PresentationMode::Transcript), "Send 50 euros tomorrow.");
+        assert_eq!(
+            doc.plain_text(PresentationMode::Transcript),
+            "Send 50 euros tomorrow."
+        );
     }
 
     #[test]
@@ -985,9 +1038,15 @@ mod tests {
         let now = Instant::now();
         doc.update("The meeting starts now.", "a", 1, true, true, now);
         doc.update("La", "a", 2, false, true, now);
-        assert_eq!(doc.plain_text(PresentationMode::Phrase), "The meeting starts now.");
+        assert_eq!(
+            doc.plain_text(PresentationMode::Phrase),
+            "The meeting starts now."
+        );
         doc.update("La réunion commence.", "a", 2, true, true, now);
-        assert_eq!(doc.plain_text(PresentationMode::Phrase), "La réunion commence.");
+        assert_eq!(
+            doc.plain_text(PresentationMode::Phrase),
+            "La réunion commence."
+        );
     }
 
     #[test]
@@ -995,14 +1054,28 @@ mod tests {
         let mut doc = LiveCaptionDocument::new();
         let start = Instant::now();
         doc.update("One two three.", "a", 0, true, false, start);
-        assert!(!doc.clear_if_idle(5, Some(start + Duration::from_secs(4)), start + Duration::from_secs(6)));
+        assert!(!doc.clear_if_idle(
+            5,
+            Some(start + Duration::from_secs(4)),
+            start + Duration::from_secs(6)
+        ));
         assert!(doc.clear_if_idle(5, Some(start), start + Duration::from_secs(6)));
         assert!(doc.visible_tokens(PresentationMode::Rolling).is_empty());
         assert!(!doc.visible_tokens(PresentationMode::Transcript).is_empty());
-        doc.update("New speech.", "b", 1, true, false, start + Duration::from_secs(7));
+        doc.update(
+            "New speech.",
+            "b",
+            1,
+            true,
+            false,
+            start + Duration::from_secs(7),
+        );
         assert_eq!(doc.plain_text(PresentationMode::Rolling), "New speech.");
         doc.restore();
-        assert!(doc.plain_text(PresentationMode::Rolling).contains("One two three."));
+        assert!(
+            doc.plain_text(PresentationMode::Rolling)
+                .contains("One two three.")
+        );
     }
 
     #[test]
@@ -1016,23 +1089,51 @@ mod tests {
             measure_calls += 1;
             s.chars().count() as f32
         };
-        layout.update(&doc, PresentationMode::Rolling, 10.0, 20.0, "test:14", measure);
+        layout.update(
+            &doc,
+            PresentationMode::Rolling,
+            10.0,
+            20.0,
+            "test:14",
+            measure,
+        );
         let first_line_id = layout.lines[0].id.clone();
         let calls_after_first = measure_calls;
 
         // Re-running with identical document version does zero measurement work.
-        layout.update(&doc, PresentationMode::Rolling, 10.0, 20.0, "test:14", |s| {
-            measure_calls += 1;
-            s.chars().count() as f32
-        });
+        layout.update(
+            &doc,
+            PresentationMode::Rolling,
+            10.0,
+            20.0,
+            "test:14",
+            |s| {
+                measure_calls += 1;
+                s.chars().count() as f32
+            },
+        );
         assert_eq!(measure_calls, calls_after_first);
         assert!(layout.entering_words.is_empty());
 
-        doc.update("word word word word word word word word", "a", 2, true, false, now);
-        layout.update(&doc, PresentationMode::Rolling, 10.0, 20.0, "test:14", |s| {
-            measure_calls += 1;
-            s.chars().count() as f32
-        });
+        doc.update(
+            "word word word word word word word word",
+            "a",
+            2,
+            true,
+            false,
+            now,
+        );
+        layout.update(
+            &doc,
+            PresentationMode::Rolling,
+            10.0,
+            20.0,
+            "test:14",
+            |s| {
+                measure_calls += 1;
+                s.chars().count() as f32
+            },
+        );
         assert_eq!(layout.lines[0].id, first_line_id);
         assert_eq!(measure_calls, calls_after_first); // all words already cached!
     }
@@ -1040,8 +1141,16 @@ mod tests {
     #[test]
     fn transcript_scroll_mapping_tracks_utterances_and_evicted_fallback() {
         let spans = vec![
-            TranscriptSpan { caption_id: "1".into(), start: 0.0, length: 40.0 },
-            TranscriptSpan { caption_id: "2".into(), start: 40.0, length: 60.0 },
+            TranscriptSpan {
+                caption_id: "1".into(),
+                start: 0.0,
+                length: 40.0,
+            },
+            TranscriptSpan {
+                caption_id: "2".into(),
+                start: 40.0,
+                length: 60.0,
+            },
         ];
         let timeline = vec!["1".into(), "2".into(), "3".into()];
         let anchor = anchor_at(55.0, &spans).unwrap();
@@ -1050,7 +1159,10 @@ mod tests {
         assert!((position_for(&anchor, &spans, &timeline).unwrap() - 55.0).abs() < 1e-4);
 
         // Missing translation passage falls back to nearest prior utterance.
-        let pending = TranscriptAnchor { caption_id: "3".into(), progress: 0.5 };
+        let pending = TranscriptAnchor {
+            caption_id: "3".into(),
+            progress: 0.5,
+        };
         assert_eq!(position_for(&pending, &spans, &timeline), Some(40.0));
     }
 
@@ -1059,7 +1171,14 @@ mod tests {
         let mut doc = LiveCaptionDocument::new();
         let now = Instant::now();
         for i in 0..250 {
-            doc.update(&format!("Sentence {i}."), &i.to_string(), i, true, false, now);
+            doc.update(
+                &format!("Sentence {i}."),
+                &i.to_string(),
+                i,
+                true,
+                false,
+                now,
+            );
         }
         assert_eq!(doc.utterances.len(), MAX_UTTERANCES);
         assert_eq!(doc.utterances.last().unwrap().id, "249");
@@ -1085,12 +1204,26 @@ mod tests {
             let event: LiveEvent = serde_json::from_str(raw).unwrap();
             live.receive(&event);
         }
-        assert_eq!(live.original.plain_text(PresentationMode::Transcript), "Hello world.");
+        assert_eq!(
+            live.original.plain_text(PresentationMode::Transcript),
+            "Hello world."
+        );
         assert_eq!(
             live.translations["French"].plain_text(PresentationMode::Transcript),
             "Bonjour le monde."
         );
         assert_eq!(live.speakers.get("1").map(String::as_str), Some("2"));
         assert!(live.last_speech.is_some());
+    }
+
+    #[test]
+    fn only_a_repeated_prefix_is_stable_until_final() {
+        let mut d = LiveCaptionDocument::new();
+        d.update("The train", "a", 1, false, false, Instant::now());
+        d.update("The bus", "a", 2, false, false, Instant::now());
+        assert_eq!(d.tokens()[0].confidence, Stability::Repeated);
+        assert_eq!(d.tokens()[1].confidence, Stability::Draft);
+        d.update("The bus", "a", 3, true, false, Instant::now());
+        assert!(d.tokens().iter().all(|t| t.confidence == Stability::Final));
     }
 }

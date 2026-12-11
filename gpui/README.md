@@ -1,9 +1,6 @@
 # CaptionFlow GPUI
 
-GPUI is the release interface on Windows, macOS and Linux. Mac uses the shared native
-capture engine; Windows and Linux connect the same view to the existing Python capture
-and inference backend through private JSON lines. Qt supplies portable native
-dialogs and caption layout; its application window stays hidden.
+GPUI renders live captions, the audience window and History across Windows, macOS and Linux. macOS connects to Swift through a native library. Windows and Linux use a Rust session controller and native capture and inference workers, with compatibility paths for Python. Native audio uses framed PCM and control events use JSON lines. See [live sessions](../docs/live-sessions.md) for replay and acceptance checks.
 
 Run `./script/build_and_run.sh --verify` from the repository root. Build both Mac
 installers with `scripts/release-macos.sh`. Windows builds in GitHub Actions.

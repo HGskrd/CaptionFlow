@@ -81,6 +81,9 @@ final class GPUIEngine: NSObject {
 
     func command(_ command: [String: Any]) {
         let type = command["type"] as? String ?? ""
+        if type == "start" || type == "transcribeFile" {
+            state.processingProfile = command["profile"] as? String ?? "Automatic"
+        }
         switch type {
         case "start":
             guard !dictation.active else { state.error = "Finish dictation before starting captions."; return }
@@ -89,6 +92,7 @@ final class GPUIEngine: NSObject {
         case "transcribeFile": chooseAudioFile()
         case "dictationShortcut": dictation.configure(in: mainWindow)
         case "stop": state.stop()
+        case "finishNow": state.finishNow()
         case "preview": state.showPreview()
         case "install": if !dictation.active { loadingSince = Date(); state.install() }
         case "scan": state.scan()
@@ -297,7 +301,7 @@ final class GPUIEngine: NSObject {
             option(Preferences.cohereNanoSpeechModel, "Cohere Transcribe 2 Nano · 450M"),
             option(Preferences.cohereFullSpeechModel, "Cohere Transcribe 2 · 2B")
         ], at: 1)
-        var translationOptions = [option(Preferences.hyMT2GGUFTranslationModel, "Hy-MT2 1.8B · GGUF · native"), option(Preferences.hyMT2TranslationModel, "Hy-MT2 1.8B · 4-bit"), option(Preferences.qwen35TwoBTranslationModel, "Qwen 3.5 2B · 4-bit"), option(Preferences.qwen35TranslationModel, "Qwen 3.5 0.8B · 4-bit"), option(Preferences.qwen25TranslationModel, "Qwen 2.5 1.5B · 4-bit")]
+        var translationOptions = [option(Preferences.hyMT2GGUFTranslationModel, "Hy-MT2 1.8B · GGUF · native"), option(Preferences.hyMT2TranslationModel, "Hy-MT2 1.8B · 4-bit"), option(Preferences.hyMT3TranslationModel, "Hy-MT3 1.8B · experimental"), option(Preferences.qwen35TwoBTranslationModel, "Qwen 3.5 2B · 4-bit"), option(Preferences.qwen35TranslationModel, "Qwen 3.5 0.8B · 4-bit"), option(Preferences.qwen25TranslationModel, "Qwen 2.5 1.5B · 4-bit")]
         if !Preferences.supportsMLX { translationOptions = [option(p.effectiveTranslationModel, "Hy-MT2 · GGUF · CPU")] }
         translationOptions += state.models.filter { $0.kind == .translation }.map { option($0.path, "Local · " + $0.name) }
         if !translationOptions.contains(where: { $0["value"] as? String == p.translationModel }) { translationOptions.append(option(p.translationModel, URL(fileURLWithPath: p.translationModel).lastPathComponent + " (saved)")) }

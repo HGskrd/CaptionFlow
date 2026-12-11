@@ -10,6 +10,67 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'Sources/Ca
 from caption_core import cache_reuse, visible_words
 
 class CaptionsTest(unittest.TestCase):
+    def test_worker_session_envelope(self):
+        from session_metrics import measure, word_error_rate
+        events = [(0, dict(type="ready", session_id="a", sequence=1, elapsed_ms=0)),
+                  (1, dict(type="session_completed", session_id="a", sequence=2, elapsed_ms=1000))]
+        measure(events, {}, [])
+        for field, value in [("session_id", "b"), ("sequence", 3), ("elapsed_ms", -1), ("type", "ready")]:
+            with self.assertRaises(ValueError):
+                measure([events[0], (1, {**events[1][1], field: value})], {}, [])
+        self.assertAlmostEqual(word_error_rate("Une belle journée.", "une bonne journée"), 1/3)
+
+    def test_missing_middle_translation_and_stale_revision(self):
+        from session_metrics import measure
+        events = []
+        for i in range(3):
+            events.append((i+.1, dict(type="source", caption_id=i, revision=i, text="word", final=True)))
+            for lang in ("English", "German"):
+                revision = 0 if i == 1 and lang == "German" else i
+                events.append((i+.2, dict(type="translation", caption_id=i, revision=revision,
+                                           language=lang, text="text", final=True)))
+        with self.assertRaisesRegex(ValueError, "German"):
+            measure(events, {i: i for i in range(3)}, ["English", "German"])
+        events[5][1]["revision"] = 1
+        self.assertEqual(measure(events, {i: i for i in range(3)}, ["English", "German"])["matched_translations"], 6)
+
+    def test_translation_overload_is_bounded_and_nonfatal(self):
+        from worker import TranslationDispatcher
+        with patch("worker.emit") as emit:
+            dispatcher = TranslationDispatcher("unused", ["English"], translator_factory=lambda _: MagicMock())
+            try:
+                with dispatcher.condition:
+                    for i in range(100):
+                        dispatcher.submit(i, "text", "fr", i, True)
+                    self.assertEqual(len(dispatcher.jobs), 8)
+                    self.assertEqual(emit.call_count, 1)
+                    self.assertEqual(emit.call_args.args[0], "status")
+            finally:
+                dispatcher.finish()
+
+    def test_retranslate_only_missing_and_outdated_segments(self):
+        from translate_session import translate
+        segments = [{"id": str(i), "original": {"text": "Bonjour", "revision": i},
+                     "translations": {"English": {"revision": 0, "text": "Hi", "final_text": True}}}
+                    for i in range(2)]
+        model = MagicMock(return_value="Hello")
+        result = translate({"segments": segments, "translations": {}}, ["English"], model,
+                           {"English": {"Bonjour": "Hello"}})
+        self.assertEqual(result["translations"]["English"], "Hi\nHello")
+        model.assert_called_once_with("Bonjour", "English", {"Bonjour": "Hello"})
+
+    def test_truncated_translation_stream_does_not_claim_success(self):
+        from llama_translation import LlamaTranslator
+        import io
+        translator = LlamaTranslator.__new__(LlamaTranslator)
+        translator.model_type = "hunyuan_v1_dense"
+        translator.messages = MagicMock(return_value=[])
+        translator.emit = MagicMock()
+        translator.request = MagicMock(return_value=io.BytesIO(b'data: {"choices":[{"delta":{"content":"Hello "}}]}\n'))
+        with self.assertRaisesRegex(RuntimeError, "before completion"):
+            translator.translate("Bonjour", "English", "fr", 1, "1")
+        self.assertFalse(any(call.kwargs["final"] for call in translator.emit.call_args_list))
+
     def test_prefix_revision_and_cache_bounds(self):
         self.assertEqual(cache_reuse([1, 2, 3, 4], [1, 2, 8, 9], 20), 2)
         self.assertEqual(cache_reuse([1, 2, 3], [1, 2, 3, 4], 10), 3)

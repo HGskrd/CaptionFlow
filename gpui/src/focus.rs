@@ -103,7 +103,9 @@ impl CaptionFlow {
     #[cfg(target_os = "windows")]
     fn window_buttons(maximized: bool, p: Palette, cx: &mut Context<Self>) -> Div {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_RESTORE, ShowWindowAsync};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SW_MAXIMIZE, SW_RESTORE, ShowWindowAsync,
+        };
 
         let button = |id: &'static str, glyph: &'static str, close: bool| {
             div()
@@ -132,8 +134,8 @@ impl CaptionFlow {
                     .on_click(|_, window, _| window.minimize_window()),
             )
             .child(
-                button("window-maximize", if maximized { "❐" } else { "□" }, false)
-                    .on_click(|_, window, _| {
+                button("window-maximize", if maximized { "❐" } else { "□" }, false).on_click(
+                    |_, window, _| {
                         if let Ok(handle) = HasWindowHandle::window_handle(&*window)
                             && let RawWindowHandle::Win32(handle) = handle.as_raw()
                         {
@@ -145,7 +147,8 @@ impl CaptionFlow {
                             // The platform window owns the HWND for the duration of this callback.
                             unsafe { ShowWindowAsync(handle.hwnd.get() as _, command) };
                         }
-                    }),
+                    },
+                ),
             )
             .child(
                 button("window-close", "×", true)
@@ -266,7 +269,11 @@ impl CaptionFlow {
                 .flex()
                 .items_center()
                 .gap_3()
-                .pl(px(if cfg!(target_os = "windows") { 12. } else { 88. }))
+                .pl(px(if cfg!(target_os = "windows") {
+                    12.
+                } else {
+                    88.
+                }))
                 .pr(px(12.))
                 .bg(p.background)
                 .border_b_1()
@@ -344,7 +351,12 @@ impl CaptionFlow {
 
     /// Errors and notices float at the top; they are not hidden with the controls.
     pub(super) fn toast(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let error = self.state["error"].as_str().unwrap_or("").to_owned();
+        let error = crate::history::HISTORY
+            .lock()
+            .unwrap()
+            .error
+            .clone()
+            .unwrap_or_else(|| self.state["error"].as_str().unwrap_or("").to_owned());
         let notice = [
             self.state["notice"].as_str().unwrap_or(""),
             self.update_status.message.as_str(),
@@ -417,7 +429,17 @@ impl CaptionFlow {
                         .child(small("toast-dismiss", "Dismiss").on_click(cx.listener(
                             move |this, _, _, cx| {
                                 if is_error {
-                                    this.command(json!({"type":"dismissError"}), cx);
+                                    if crate::history::HISTORY
+                                        .lock()
+                                        .unwrap()
+                                        .error
+                                        .take()
+                                        .is_some()
+                                    {
+                                        cx.notify();
+                                    } else {
+                                        this.command(json!({"type":"dismissError"}), cx);
+                                    }
                                 } else {
                                     this.updates.dismiss();
                                     this.update_status.message.clear();

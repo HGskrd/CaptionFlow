@@ -2,6 +2,8 @@
 
 Private live captions and translation, with a GPUI interface.
 
+For the development branch, see [live sessions and recovery](docs/live-sessions.md) for private sessions, audience controls, processing pace, export and offline translation.
+
 Choose a build from [Releases](https://github.com/HGskrd/CaptionFlow/releases). The [release matrix](docs/releases.md) defines two editions for Windows, macOS, and Linux.
 
 - **Light** downloads model weights when first needed and offers the standard model and translation choices.

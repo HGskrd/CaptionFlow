@@ -214,7 +214,8 @@ impl EngineState {
             return false;
         };
         if self.cohere_only
-            && (cfg.get("speech_backend").and_then(Value::as_str) != Some(CohereModel::Nano.identity())
+            && (cfg.get("speech_backend").and_then(Value::as_str)
+                != Some(CohereModel::Nano.identity())
                 || cfg.get("speech_model").and_then(Value::as_str).is_none()
                 || cfg.get("native_sdk").and_then(Value::as_str).is_none())
         {
@@ -230,12 +231,7 @@ impl EngineState {
                 return false;
             }
         }
-        for key in [
-            "native_sdk",
-            "speech_model",
-            "translation_model",
-            "llama_server",
-        ] {
+        for key in ["native_sdk", "speech_model"] {
             if let Some(val) = cfg.get(key).and_then(Value::as_str)
                 && !val.is_empty()
                 && !Path::new(val).exists()
@@ -362,9 +358,8 @@ impl EngineState {
                 "disabled": disabled,
             })
         };
-        let section = |title: &str, fields: Vec<Value>| {
-            json!({"title": title, "fields": fields, "note": ""})
-        };
+        let section =
+            |title: &str, fields: Vec<Value>| json!({"title": title, "fields": fields, "note": ""});
 
         let modes = vec![
             ("Rolling lines", "Rolling lines"),
@@ -500,7 +495,9 @@ impl EngineState {
         };
         let cohere = CohereModel::from_identity(&self.speech);
         let mut spoken_languages = vec![
-            ("French", "French"), ("English", "English"), ("Auto", "Auto"),
+            ("French", "French"),
+            ("English", "English"),
+            ("Auto", "Auto"),
         ];
         if cohere.is_some() {
             spoken_languages.extend(COHERE_LANGUAGES.iter().map(|(name, _)| (*name, *name)));
@@ -578,7 +575,8 @@ impl EngineState {
         let mut speech_choices = vec![("nemotron", "Nemotron 3.5 · 0.6B · streaming")];
         let roots = self.search_roots();
         for model in CohereModel::ALL {
-            if !self.offline_only || cohere == Some(model)
+            if !self.offline_only
+                || cohere == Some(model)
                 || runtime_assets::has_local_cohere_assets(&roots, model)
             {
                 speech_choices.push((model.identity(), model.label()));
@@ -594,7 +592,14 @@ impl EngineState {
         };
 
         let mut model_fields = vec![
-            field("installed", "Models", json!(model_status), vec![], "status", false),
+            field(
+                "installed",
+                "Models",
+                json!(model_status),
+                vec![],
+                "status",
+                false,
+            ),
             field(
                 "speech",
                 "Speech",
@@ -673,10 +678,18 @@ impl EngineState {
                 fields.retain(|field| field["key"] != "translationPresentation");
             }
             language.truncate(1);
-            model_fields.retain(|field| matches!(field["key"].as_str(), Some("installed" | "install")));
+            model_fields
+                .retain(|field| matches!(field["key"].as_str(), Some("installed" | "install")));
             model_fields.insert(
                 0,
-                field("speech", "Speech", json!("Cohere Transcribe 2 Nano"), vec![], "status", false),
+                field(
+                    "speech",
+                    "Speech",
+                    json!("Cohere Transcribe 2 Nano"),
+                    vec![],
+                    "status",
+                    false,
+                ),
             );
         }
         let models = vec![section("Models", model_fields)];
@@ -751,7 +764,11 @@ fn find_python(root: &Path) -> Option<PathBuf> {
 }
 
 pub fn find_native_worker(root: &Path) -> Option<PathBuf> {
-    if std::env::var("CAPTIONFLOW_FORCE_PYTHON_WORKER").ok().as_deref() == Some("1") {
+    if std::env::var("CAPTIONFLOW_FORCE_PYTHON_WORKER")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         return None;
     }
     let name = if cfg!(windows) {
@@ -780,7 +797,10 @@ pub fn find_native_worker(root: &Path) -> Option<PathBuf> {
 
 pub fn find_native_audio(root: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "macos")
-        || std::env::var("CAPTIONFLOW_FORCE_PYTHON_AUDIO").ok().as_deref() == Some("1")
+        || std::env::var("CAPTIONFLOW_FORCE_PYTHON_AUDIO")
+            .ok()
+            .as_deref()
+            == Some("1")
     {
         return None;
     }
@@ -880,12 +900,13 @@ impl PortableEngine {
                 .unwrap_or(false)
         };
 
-        let languages: Vec<String> =
-            fs::read_to_string(source_root.join("Sources/CaptionFlow/Resources/worker/languages.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| DEFAULT_LANGUAGES.iter().map(|s| (*s).to_owned()).collect());
+        let languages: Vec<String> = fs::read_to_string(
+            source_root.join("Sources/CaptionFlow/Resources/worker/languages.json"),
+        )
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_LANGUAGES.iter().map(|s| (*s).to_owned()).collect());
 
         let saved_extra: Map<String, Value> =
             fs::read_to_string(data.join("gpui-preferences.json"))
@@ -1008,12 +1029,24 @@ impl PortableEngine {
             explicit_backend,
             languages,
             backend: if cohere_only { "CPU".into() } else { backend },
-            speech: if cohere_only { CohereModel::Nano.identity().into() } else { speech },
+            speech: if cohere_only {
+                CohereModel::Nano.identity().into()
+            } else {
+                speech
+            },
             input,
             source_language,
-            display_mode: if cohere_only { "Original".into() } else { display_mode },
+            display_mode: if cohere_only {
+                "Original".into()
+            } else {
+                display_mode
+            },
             targets: if cohere_only { vec![] } else { targets },
-            diarization_model: if cohere_only { String::new() } else { diarization_model },
+            diarization_model: if cohere_only {
+                String::new()
+            } else {
+                diarization_model
+            },
             typeface,
             font_size,
             foreground,
@@ -1041,7 +1074,10 @@ impl PortableEngine {
             audio_pid: None,
             setup_pid: None,
         }));
-        state.lock().unwrap().log("PortableEngine (native Rust) initialized");
+        state
+            .lock()
+            .unwrap()
+            .log("PortableEngine (native Rust) initialized");
         let engine = Self {
             state,
             worker_thread: Mutex::new(None),
@@ -1058,7 +1094,9 @@ impl PortableEngine {
     fn prepare_local_models(&self) {
         let launch = {
             let mut s = self.state.lock().unwrap();
-            if s.quitting || s.is_running() || s.config_is_current(None, None)
+            if s.quitting
+                || s.is_running()
+                || s.config_is_current(None, None)
                 || (!s.cohere_only && s.speech != "nemotron")
             {
                 return;
@@ -1066,8 +1104,10 @@ impl PortableEngine {
             let backend = s.backend.to_lowercase();
             let allow_fallback = !s.cohere_only && !s.explicit_backend && backend != "cpu";
             let roots = s.search_roots();
-            let has_primary = s.cohere_only || runtime_assets::has_local_nemotron_assets(&roots, &backend, true);
-            let has_cpu = allow_fallback && runtime_assets::has_local_nemotron_assets(&roots, "cpu", true);
+            let has_primary =
+                s.cohere_only || runtime_assets::has_local_nemotron_assets(&roots, &backend, true);
+            let has_cpu =
+                allow_fallback && runtime_assets::has_local_nemotron_assets(&roots, "cpu", true);
             if !has_primary && !has_cpu {
                 return;
             }
@@ -1109,26 +1149,13 @@ impl PortableEngine {
             let mut s = self.state.lock().unwrap();
             let running = s.is_running();
             match kind {
-                "shutdown" | "quit" => {
-                    s.quitting = true;
-                    s.cancelled.store(true, Ordering::SeqCst);
-                    if running {
-                        s.activity = Activity::Stopping;
-                        s.activity_started = Instant::now();
-                        s.notice = "Stopping…".into();
-                    }
-                    if let Some(pid) = s.audio_pid {
+                "shutdown" | "quit" | "stop" | "finishNow" => {
+                    s.quitting |= matches!(kind, "shutdown" | "quit");
+                    if kind == "finishNow"
+                        && let Some(pid) = s.worker_pid.take()
+                    {
                         terminate_pid(pid);
                     }
-                    if let Some(pid) = s.worker_pid {
-                        terminate_pid(pid);
-                    }
-                    if let Some(pid) = s.setup_pid {
-                        terminate_pid(pid);
-                    }
-                    s.dirty = true;
-                }
-                "stop" => {
                     s.cancelled.store(true, Ordering::SeqCst);
                     if running {
                         s.activity = Activity::Stopping;
@@ -1149,7 +1176,8 @@ impl PortableEngine {
                         s.error = if s.offline_only {
                             "Local models have not been verified yet. Click Verify local models in Settings → Models.".into()
                         } else {
-                            "Download / verify models for the selected compute backend first.".into()
+                            "Download / verify models for the selected compute backend first."
+                                .into()
                         };
                         s.dirty = true;
                         return;
@@ -1174,12 +1202,19 @@ impl PortableEngine {
                             .map_or("auto", |(_, code)| *code),
                         _ => "auto",
                     };
+                    cfg["profile"] = value["profile"].clone();
                     cfg["source_language"] = json!(lang_code);
                     cfg["targets"] = if s.display_mode == "Original" {
                         json!([])
                     } else {
                         json!(s.targets)
                     };
+                    if cfg["translation_warning"].is_string() {
+                        if s.display_mode == "Original" {
+                            cfg["translation_warning"] = Value::Null;
+                        }
+                        cfg["targets"] = json!([]);
+                    }
                     if s.speech == "nemotron" {
                         cfg["diarization_model"] = json!(s.diarization_model);
                     }
@@ -1202,6 +1237,12 @@ impl PortableEngine {
                     .to_owned();
                     LIVE.lock().unwrap().receive(&LiveEvent::Begin);
                     HISTORY.lock().unwrap().receive(HistoryEvent::Begin {
+                        targets: if s.display_mode == "Original" {
+                            vec![]
+                        } else {
+                            s.targets.clone()
+                        },
+                        language: lang_code.into(),
                         source: input_label,
                         date: format!(
                             "{}",
@@ -1277,8 +1318,12 @@ impl PortableEngine {
                     });
                     for lang in &s.targets {
                         let sample = match lang.as_str() {
-                            "French" => "Des sous-titres en direct, clairs et faciles à suivre.".to_owned(),
-                            "Spanish" => "Subtítulos en directo, claros y fáciles de seguir.".to_owned(),
+                            "French" => {
+                                "Des sous-titres en direct, clairs et faciles à suivre.".to_owned()
+                            }
+                            "Spanish" => {
+                                "Subtítulos en directo, claros y fáciles de seguir.".to_owned()
+                            }
                             "German" => "Live-Untertitel, klar und leicht zu verfolgen.".to_owned(),
                             other => format!("{other} · sample translation"),
                         };
@@ -1462,6 +1507,13 @@ impl PortableEngine {
 
     pub fn poll(&self) -> Option<Value> {
         let mut s = self.state.lock().unwrap();
+        // A blocked pipe can prevent the capture thread from reaching its drain loop.
+        if s.activity == Activity::Stopping
+            && s.activity_started.elapsed() > Duration::from_secs(6)
+            && let Some(pid) = s.worker_pid.take()
+        {
+            terminate_pid(pid);
+        }
         let ticking = s.is_running();
         if s.dirty || ticking || (s.quitting && !s.smoke_written) {
             s.dirty = false;
@@ -1496,7 +1548,9 @@ impl Drop for PortableEngine {
 
 fn spawn_worker(root: &Path, cfg: &Value) -> Result<(Child, bool), String> {
     let speech_backend = cfg["speech_backend"].as_str();
-    let cohere = speech_backend.and_then(CohereModel::from_identity).is_some();
+    let cohere = speech_backend
+        .and_then(CohereModel::from_identity)
+        .is_some();
     let native_speech = cohere || speech_backend == Some("nemo");
     let targets_empty = cfg
         .get("targets")
@@ -1544,7 +1598,19 @@ fn run_capture_session(
         cfg["type"] = json!("configure");
         cfg["allow_downloads"] = json!(false);
 
-        let (mut worker, native) = spawn_worker(&root, &cfg)?;
+        let (worker, native) = spawn_worker(&root, &cfg)?;
+        // Early returns during startup or device selection must reap the child too.
+        struct WorkerGuard(Child);
+        impl Drop for WorkerGuard {
+            fn drop(&mut self) {
+                if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+        }
+        let mut guard = WorkerGuard(worker);
+        let worker = &mut guard.0;
         state.lock().unwrap().worker_pid = Some(worker.id());
         let mut worker_in = worker.stdin.take().ok_or("worker stdin")?;
         let worker_out = worker.stdout.take().ok_or("worker stdout")?;
@@ -1566,10 +1632,24 @@ fn run_capture_session(
         let bg_state = Arc::clone(&state);
 
         let out_thread = thread::spawn(move || {
+            let mut session: Option<String> = None;
+            let mut sequence = 0;
+            let mut complete = false;
             for line in BufReader::new(worker_out).lines().map_while(Result::ok) {
                 let Ok(ev) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
+                if let Some(id) = ev["session_id"].as_str() {
+                    sequence += 1;
+                    if session.get_or_insert_with(|| id.to_string()) != id
+                        || ev["sequence"] != sequence
+                    {
+                        *bg_error.lock().unwrap() =
+                            Some("Missing worker events. Transcript may be incomplete.".into());
+                        continue;
+                    }
+                    complete = ev["type"] == "session_completed";
+                }
                 match ev.get("type").and_then(Value::as_str).unwrap_or("") {
                     "ready" => {
                         bg_ready.store(true, Ordering::SeqCst);
@@ -1597,6 +1677,11 @@ fn run_capture_session(
                     "status" => {
                         if let Some(msg) = ev.get("message").and_then(Value::as_str) {
                             let mut s = bg_state.lock().unwrap();
+                            if msg.starts_with("Translation unavailable")
+                                || msg.starts_with("Translation incomplete")
+                            {
+                                s.error = msg.to_owned();
+                            }
                             s.notice = msg.to_owned();
                             s.dirty = true;
                         }
@@ -1611,6 +1696,9 @@ fn run_capture_session(
                     }
                     _ => {}
                 }
+            }
+            if session.is_some() && !complete {
+                bg_error.lock().unwrap().get_or_insert_with(||"Worker stopped without confirming completion. Transcript may be incomplete.".to_string());
             }
         });
 
@@ -1655,8 +1743,9 @@ fn run_capture_session(
                     .env("CAPTIONFLOW_SOURCE_ROOT", &root);
                 c
             } else {
-                let python = find_python(&root)
-                    .ok_or_else(|| "Audio capture runtime not found for live capture.".to_owned())?;
+                let python = find_python(&root).ok_or_else(|| {
+                    "Audio capture runtime not found for live capture.".to_owned()
+                })?;
                 let mut c = Command::new(python);
                 c.arg("-u")
                     .arg(root.join("portable/audio_capture.py"))
@@ -1700,6 +1789,9 @@ fn run_capture_session(
                                 || worker_in.write_all(&frame).is_err()
                                 || worker_in.flush().is_err()
                             {
+                                audio_error = Some(
+                                    "Audio delivery failed. Transcript may be incomplete.".into(),
+                                );
                                 break;
                             }
                         } else {
@@ -1710,6 +1802,9 @@ fn run_capture_session(
                             if worker_in.write_all(line.as_bytes()).is_err()
                                 || worker_in.flush().is_err()
                             {
+                                audio_error = Some(
+                                    "Audio delivery failed. Transcript may be incomplete.".into(),
+                                );
                                 break;
                             }
                         }
@@ -1731,7 +1826,8 @@ fn run_capture_session(
             if audio_ended && !cancelled.load(Ordering::SeqCst) {
                 match status {
                     Ok(status) if status.success() && first_frame => {
-                        audio_error = Some("Audio capture ended before receiving audio.".to_owned());
+                        audio_error =
+                            Some("Audio capture ended before receiving audio.".to_owned());
                     }
                     Ok(status) if !status.success() => {
                         let detail = fs::read_to_string(&diag)
@@ -1741,24 +1837,38 @@ fn run_capture_session(
                             .unwrap_or_else(|| status.to_string());
                         audio_error = Some(format!("Audio capture failed ({mode}): {detail}"));
                     }
-                    Err(error) => audio_error = Some(format!("Could not wait for audio capture: {error}")),
+                    Err(error) => {
+                        audio_error = Some(format!("Could not wait for audio capture: {error}"))
+                    }
                     _ => {}
                 }
             }
         }
 
-        let _ = worker_in.write_all(b"{\"type\":\"stop\"}\n");
-        let _ = worker_in.flush();
+        let stop_result = worker_in
+            .write_all(b"{\"type\":\"stop\"}\n")
+            .and_then(|_| worker_in.flush());
         drop(worker_in);
 
         let drain_deadline = Instant::now() + Duration::from_secs(5);
-        while worker.try_wait().ok().flatten().is_none() && Instant::now() < drain_deadline {
-            thread::sleep(Duration::from_millis(25));
-        }
-        if worker.try_wait().ok().flatten().is_none() {
-            let _ = worker.kill();
-            let _ = worker.wait();
-        }
+        let drained = loop {
+            match worker.try_wait() {
+                Ok(Some(status)) if status.success() => break Ok(()),
+                Ok(Some(status)) => {
+                    break Err(format!(
+                        "Worker exited ({status}). Transcript may be incomplete."
+                    ));
+                }
+                Ok(None) if Instant::now() < drain_deadline => {
+                    thread::sleep(Duration::from_millis(25))
+                }
+                _ => {
+                    let _ = worker.kill();
+                    let _ = worker.wait();
+                    break Err("Processing interrupted. Transcript may be incomplete.".to_owned());
+                }
+            }
+        };
         state.lock().unwrap().worker_pid = None;
         let _ = out_thread.join();
         let _ = err_thread.join();
@@ -1766,13 +1876,21 @@ fn run_capture_session(
         if let Some(err) = worker_error.lock().unwrap().clone() {
             return Err(err);
         }
+        drained?;
+        stop_result.map_err(|_| {
+            "Worker stopped before confirming completion. Transcript may be incomplete.".to_owned()
+        })?;
         if let Some(error) = audio_error {
             return Err(error);
         }
         Ok(())
     })();
 
-    HISTORY.lock().unwrap().receive(HistoryEvent::End);
+    HISTORY.lock().unwrap().receive(if outcome.is_err() {
+        HistoryEvent::Interrupted
+    } else {
+        HistoryEvent::End
+    });
     let mut s = state.lock().unwrap();
     s.archiving = false;
     s.activity = Activity::Idle;
@@ -1786,13 +1904,10 @@ fn run_capture_session(
                 "Finished".into()
             };
         }
-        Err(err) if !cancelled.load(Ordering::SeqCst) => {
+        Err(err) => {
             s.log(&err);
             s.error = err;
             s.notice = "Failed".into();
-        }
-        Err(_) => {
-            s.notice = "Stopped".into();
         }
     }
     s.dirty = true;
@@ -1830,9 +1945,14 @@ fn run_setup_job(
                 s.dirty = true;
             };
             let run_for = |candidate: &str| -> Result<(), String> {
-                let cfg = if let Some(model) = cohere {
+                let mut cfg = if let Some(model) = cohere {
                     let mut cfg = runtime_assets::install_cohere(
-                        asset_root, model, candidate, allow_network && !cohere_only, &cancelled, &progress,
+                        asset_root,
+                        model,
+                        candidate,
+                        allow_network && !cohere_only,
+                        &cancelled,
+                        &progress,
                     )?;
                     cfg["cache_dir"] = json!(data.join("models"));
                     let worker =
@@ -1848,7 +1968,8 @@ fn run_setup_job(
                     let mut probe = Command::new(worker);
                     probe.args(["--probe-cohere", library, candidate]);
                     configure_hidden(&mut probe);
-                    let probe = probe.output()
+                    let probe = probe
+                        .output()
                         .map_err(|error| format!("Could not verify Cohere runtime: {error}"))?;
                     if !probe.status.success() {
                         return Err(format!(
@@ -1856,26 +1977,42 @@ fn run_setup_job(
                             String::from_utf8_lossy(&probe.stderr).trim()
                         ));
                     }
-                    if !cohere_only {
-                        let (model, server) = runtime_assets::install_translation(
-                            &data, candidate, None, allow_network, &cancelled, &progress,
-                        )?;
-                        #[cfg(windows)]
-                        if let Some(directory) = server.parent() {
-                            runtime_assets::seed_windows_crt(&root.join("python"), directory);
-                        }
-                        cfg["translation_model"] = json!(model);
-                        cfg["llama_server"] = json!(server);
-                    }
                     cfg
                 } else {
                     let cfg = runtime_assets::install_nemotron(
-                        &data, candidate, true, &diar, allow_network, &cancelled, &progress,
+                        &data,
+                        candidate,
+                        false,
+                        &diar,
+                        allow_network,
+                        &cancelled,
+                        &progress,
                     )?;
                     runtime_assets::doctor(&cfg)?;
                     cfg
                 };
-                let dest = state.lock().unwrap().config_path(Some(candidate), Some(&speech));
+                if !cohere_only {
+                    runtime_assets::configure_translation(
+                        &mut cfg,
+                        &data,
+                        candidate,
+                        allow_network,
+                        &cancelled,
+                        &progress,
+                    )?;
+                    #[cfg(windows)]
+                    if cohere.is_some()
+                        && let Some(directory) = cfg["llama_server"]
+                            .as_str()
+                            .and_then(|v| Path::new(v).parent())
+                    {
+                        runtime_assets::seed_windows_crt(&root.join("python"), directory);
+                    }
+                }
+                let dest = state
+                    .lock()
+                    .unwrap()
+                    .config_path(Some(candidate), Some(&speech));
                 fs::write(
                     dest,
                     serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?,
@@ -1899,8 +2036,9 @@ fn run_setup_job(
     } else {
         // Phonon CPU model setup still uses Python's small_models helper.
         (|| {
-            let python = find_python(&root)
-                .ok_or_else(|| "Python setup runtime not found for model installation.".to_owned())?;
+            let python = find_python(&root).ok_or_else(|| {
+                "Python setup runtime not found for model installation.".to_owned()
+            })?;
             let mut cmd = Command::new(python);
             cmd.arg("-u")
                 .arg("-c")
@@ -1957,7 +2095,13 @@ fn run_setup_job(
             s.notice = "Vulkan unavailable; ready in CPU mode.".into();
         }
         Ok(None) => {
-            s.notice = if auto {
+            let warning = fs::read_to_string(s.config_path(None, None))
+                .ok()
+                .and_then(|bytes| serde_json::from_str::<Value>(&bytes).ok())
+                .and_then(|cfg| cfg["translation_warning"].as_str().map(str::to_owned));
+            s.notice = if let Some(message) = warning {
+                message
+            } else if auto {
                 String::new()
             } else {
                 "Models and runtime are ready".into()
@@ -2017,16 +2161,28 @@ mod tests {
             .unwrap();
         let models = speech["options"].as_array().unwrap();
         for model in CohereModel::ALL {
-            assert!(models.iter().any(|option| option["value"] == model.identity()));
+            assert!(
+                models
+                    .iter()
+                    .any(|option| option["value"] == model.identity())
+            );
         }
-        engine.command(json!({"type": "set", "key": "speech", "value": CohereModel::Full.identity()}));
+        engine.command(
+            json!({"type": "set", "key": "speech", "value": CohereModel::Full.identity()}),
+        );
 
         engine.command(json!({"type": "set", "key": "fontSize", "value": 64}));
         engine.command(json!({"type": "set", "key": "targets", "value": ["French", "German"]}));
         let updated = engine.poll().unwrap();
-        assert_eq!(updated["preferences"]["speech"], CohereModel::Full.identity());
+        assert_eq!(
+            updated["preferences"]["speech"],
+            CohereModel::Full.identity()
+        );
         assert_eq!(updated["preferences"]["fontSize"], 64.0);
-        assert_eq!(updated["preferences"]["targets"], json!(["French", "German"]));
+        assert_eq!(
+            updated["preferences"]["targets"],
+            json!(["French", "German"])
+        );
 
         engine.command(json!({"type": "preview"}));
         let _ = engine.poll().unwrap();
@@ -2049,26 +2205,40 @@ mod tests {
         let root = temp_dir("cohere-offline");
         let bundled = root.join("portable/data");
         fs::create_dir_all(&bundled).unwrap();
-        fs::write(bundled.join("offline-only.json"), r#"{"offline_only":true,"cohere_only":true}"#).unwrap();
+        fs::write(
+            bundled.join("offline-only.json"),
+            r#"{"offline_only":true,"cohere_only":true}"#,
+        )
+        .unwrap();
         let data = root.join("user");
         fs::create_dir_all(&data).unwrap();
         fs::write(
             data.join("gpui-preferences.json"),
             r#"{"speech":"nemotron","backend":"Vulkan","displayMode":"Both","targets":["French"]}"#,
-        ).unwrap();
-        let engine = PortableEngine::load_with_data(&root, data.clone(), Some(root.join("smoke.json"))).unwrap();
+        )
+        .unwrap();
+        let engine =
+            PortableEngine::load_with_data(&root, data.clone(), Some(root.join("smoke.json")))
+                .unwrap();
         engine.command(json!({"type":"set","key":"targets","value":["German"]}));
         engine.command(json!({"type":"set","key":"displayMode","value":"Both"}));
         engine.command(json!({"type":"privacy"}));
         let snapshot = engine.poll().unwrap();
         assert_eq!(snapshot["offlineOnly"], true);
         assert_eq!(snapshot["online"], false);
-        assert_eq!(snapshot["preferences"]["speech"], CohereModel::Nano.identity());
+        assert_eq!(
+            snapshot["preferences"]["speech"],
+            CohereModel::Nano.identity()
+        );
         assert_eq!(snapshot["preferences"]["backend"], "CPU");
         assert_eq!(snapshot["preferences"]["displayMode"], "Original");
         assert_eq!(snapshot["preferences"]["targets"], json!([]));
         assert_eq!(snapshot["sections"][1].as_array().unwrap().len(), 1);
-        assert!(!snapshot["sections"].to_string().contains("translationPresentation"));
+        assert!(
+            !snapshot["sections"]
+                .to_string()
+                .contains("translationPresentation")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2087,7 +2257,10 @@ mod tests {
         let snap = engine.poll().unwrap();
         assert_eq!(snap["installed"], false);
 
-        let backend = snap["preferences"]["backend"].as_str().unwrap().to_lowercase();
+        let backend = snap["preferences"]["backend"]
+            .as_str()
+            .unwrap()
+            .to_lowercase();
         let cfg = json!({
             "cache_dir": models,
             "native_sdk": sdk,
@@ -2159,14 +2332,17 @@ while True:
 sys.stdout.buffer.write((json.dumps({"type":"source","revision":1,"caption_id":"0","text":f"native frames {frames}","final":True,"backlog_seconds":0.0}) + "\n").encode())
 sys.stdout.buffer.flush()
 "#;
-        fs::write(&mock_worker, worker_script).unwrap();
+        fs::write(&mock_worker, &worker_script).unwrap();
         let mut perms = fs::metadata(&mock_worker).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&mock_worker, perms).unwrap();
 
         let engine = PortableEngine::load_with_data(&root, data.clone(), None).unwrap();
         let snap = engine.poll().unwrap();
-        let backend = snap["preferences"]["backend"].as_str().unwrap().to_lowercase();
+        let backend = snap["preferences"]["backend"]
+            .as_str()
+            .unwrap()
+            .to_lowercase();
         let cfg = json!({
             "speech_backend": "nemo",
             "cache_dir": models,
@@ -2195,7 +2371,10 @@ sys.stdout.buffer.flush()
         }
         let s = final_snap.expect("PortableEngine live session did not finish cleanly");
         assert_eq!(s["error"], "", "Unexpected portable engine error: {s}");
-        assert_eq!(s["notice"], "Finished", "Unexpected portable engine state: {s}");
+        assert_eq!(
+            s["notice"], "Finished",
+            "Unexpected portable engine state: {s}"
+        );
         let text = LIVE
             .lock()
             .unwrap()
@@ -2205,6 +2384,22 @@ sys.stdout.buffer.flush()
             text.contains("native frames 3"),
             "Expected live document to receive worker output, got: {text:?}"
         );
+
+        // A worker can exit unsuccessfully without emitting a protocol error.
+        fs::write(&mock_worker, format!("{worker_script}\nsys.exit(17)\n")).unwrap();
+        engine.command(json!({"type":"start"}));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline, "Failed worker was not reaped");
+            if let Some(snapshot) = engine.poll()
+                && snapshot["active"] == false
+            {
+                assert_eq!(snapshot["notice"], "Failed");
+                assert!(snapshot["error"].as_str().unwrap().contains("incomplete"));
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

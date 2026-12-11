@@ -68,14 +68,18 @@ fn render_line(
         .h(px(line_height))
         .flex_none()
         .line_height(px(line_height))
-        .when_some(
-            speaker.filter(|s| !s.is_empty()),
-            |el, speaker| el.text_color(speaker_color(speaker, light_background)),
-        )
+        .when_some(speaker.filter(|s| !s.is_empty()), |el, speaker| {
+            el.text_color(speaker_color(speaker, light_background))
+        })
         .children(row.words.iter().map(|word| {
             let id = format!("{key}/{}", word.id);
             let element = div()
                 .id(SharedString::from(id.clone()))
+                .opacity(match word.confidence {
+                    crate::document::Stability::Final => 1.,
+                    crate::document::Stability::Repeated => 0.94,
+                    crate::document::Stability::Draft => 0.82,
+                })
                 .w(px(word.width))
                 .h(px(line_height))
                 .flex_none()
@@ -179,9 +183,10 @@ impl CaptionFlow {
             underline: None,
             strikethrough: None,
         };
-        let sample = window
-            .text_system()
-            .shape_line("Ag".into(), px(font_size), &[sample_run], None);
+        let sample =
+            window
+                .text_system()
+                .shape_line("Ag".into(), px(font_size), &[sample_run], None);
         let measured_line_height =
             (f32::from(sample.ascent) + f32::from(sample.descent)).ceil() + 5.0;
         let line_height = measured_line_height.max((font_size * 1.2).ceil());
@@ -209,7 +214,7 @@ impl CaptionFlow {
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - right_inset).max(1.);
         let height = (f32::from(viewport.height) - top_inset).max(1.);
-        let padding = (width * 0.065).max(32.);
+        let padding = (width * self.margin).max(24.);
         let usable = (width - padding * 2.).max(1.);
         let lane_height = ((height - 64. - lane_specs.len().saturating_sub(1) as f32 * 32.)
             / lane_specs.len().max(1) as f32)
@@ -217,9 +222,13 @@ impl CaptionFlow {
         let capacity = ((lane_height / line_height) as usize)
             .min(visible_lines)
             .max(1);
-        let font_key = format!("{family}:{font_size}");
 
-        let live = LIVE.lock().unwrap();
+        let guard = LIVE.lock().unwrap();
+        let live = if self.audience {
+            self.frozen.as_deref().unwrap_or(&guard)
+        } else {
+            &guard
+        };
         let session = live.session_id;
         let modes: Vec<String> = lane_specs
             .iter()
@@ -267,6 +276,22 @@ impl CaptionFlow {
 
         for (id, mode) in &lane_specs {
             let mode = *mode;
+            let scale = if id == "original" {
+                1.0
+            } else {
+                self.translation_scale
+            };
+            let font_size = font_size * scale;
+            let line_height = line_height * scale;
+            let capacity = if scale == 1.0 {
+                capacity
+            } else {
+                ((lane_height / line_height) as usize)
+                    .min(visible_lines)
+                    .max(1)
+            };
+            let font_key = format!("{family}:{font_size}");
+            let measure = |value: &str| measure(value) * scale;
             if self.presentation.lane_modes.get(id) != Some(&mode) {
                 self.presentation.lane_modes.insert(id.clone(), mode);
                 self.presentation.layouts.remove(id);
@@ -307,25 +332,22 @@ impl CaptionFlow {
                 if !text.is_empty() {
                     all_empty = false;
                 }
-                let cap = capacity.min(3).max(1);
+                let cap = capacity.clamp(1, 3);
                 let lines = super::captions::page(&text, usable, cap, measure);
                 rendered.push(
                     pane.flex()
                         .flex_col()
                         .justify_center()
                         .overflow_hidden()
-                        .child(
-                            div()
-                                .h(px(cap as f32 * line_height))
-                                .flex_none()
-                                .children(lines.into_iter().map(|line| {
-                                    div()
-                                        .h(px(line_height))
-                                        .line_height(px(line_height))
-                                        .whitespace_nowrap()
-                                        .child(line)
-                                })),
-                        )
+                        .child(div().h(px(cap as f32 * line_height)).flex_none().children(
+                            lines.into_iter().map(|line| {
+                                div()
+                                    .h(px(line_height))
+                                    .line_height(px(line_height))
+                                    .whitespace_nowrap()
+                                    .child(line)
+                            }),
+                        ))
                         .into_any_element(),
                 );
             } else {
@@ -477,12 +499,14 @@ impl CaptionFlow {
                                                 !paused,
                                                 p,
                                             )
-                                            .on_click(cx.listener({
-                                                let id = id.clone();
-                                                move |this, _, _, cx| {
-                                                    this.back_to_live(Some(&id), cx)
-                                                }
-                                            })),
+                                            .on_click(
+                                                cx.listener({
+                                                    let id = id.clone();
+                                                    move |this, _, _, cx| {
+                                                        this.back_to_live(Some(&id), cx)
+                                                    }
+                                                }),
+                                            ),
                                         ),
                                 )
                             })
@@ -608,7 +632,7 @@ impl CaptionFlow {
                 );
             }
         }
-        drop(live);
+        drop(guard);
 
         self.presentation
             .motions
@@ -621,7 +645,7 @@ impl CaptionFlow {
             .bg(background)
             .text_color(foreground)
             .overflow_hidden()
-            .when(all_empty, |el| {
+            .when(all_empty && !self.audience, |el| {
                 el.flex().items_center().justify_center().child(
                     div().text_size(px(26.)).opacity(0.7).child(
                         if self.flag("busy") || self.flag("installing") {

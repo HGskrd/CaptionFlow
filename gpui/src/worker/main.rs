@@ -31,7 +31,14 @@ const DIAR_MODEL_ID: &str = "nvidia/Nemotron-3-Diarization";
 const DIAR_MODEL_FILE: &str = "Nemotron-3-Diarization.q8_0.gguf";
 
 struct Protocol {
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: Mutex<ProtocolOutput>,
+    session_id: String,
+    started: Instant,
+}
+
+struct ProtocolOutput {
+    stream: Box<dyn Write + Send>,
+    sequence: u64,
 }
 
 impl Protocol {
@@ -54,18 +61,34 @@ impl Protocol {
         let writer: Box<dyn Write + Send> = Box::new(io::stdout());
 
         Self {
-            writer: Mutex::new(writer),
+            writer: Mutex::new(ProtocolOutput {
+                stream: writer,
+                sequence: 0,
+            }),
+            session_id: format!(
+                "{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ),
+            started: Instant::now(),
         }
     }
 
-    fn emit(&self, value: Value) {
+    fn emit(&self, mut value: Value) {
+        let mut output = self.writer.lock().unwrap();
+        output.sequence += 1;
+        value["sequence"] = json!(output.sequence);
+        value["session_id"] = json!(self.session_id);
+        value["elapsed_ms"] = json!(self.started.elapsed().as_millis());
         let Ok(mut line) = serde_json::to_vec(&value) else {
             return;
         };
         line.push(b'\n');
-        let mut guard = self.writer.lock().unwrap();
-        let _ = guard.write_all(&line);
-        let _ = guard.flush();
+        let _ = output.stream.write_all(&line);
+        let _ = output.stream.flush();
     }
 
     fn status(&self, message: &str) {
@@ -78,19 +101,19 @@ impl Protocol {
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            return PathBuf::from(home).join(rest);
-        }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
+        return PathBuf::from(home).join(rest);
     }
     PathBuf::from(path)
 }
 
 fn resolve_diarization_path(value: &str, cache_dir: Option<&str>) -> PathBuf {
-    if value == DIAR_MODEL_ID {
-        if let Some(cache) = cache_dir {
-            return expand_tilde(cache).join(DIAR_MODEL_FILE);
-        }
+    if value == DIAR_MODEL_ID
+        && let Some(cache) = cache_dir
+    {
+        return expand_tilde(cache).join(DIAR_MODEL_FILE);
     }
     expand_tilde(value)
 }
@@ -134,7 +157,10 @@ fn main() -> ExitCode {
     install_signal_handlers();
     let proto = Arc::new(Protocol::open());
     match run_worker(&proto) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            proto.emit(json!({"type":"session_completed"}));
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             eprintln!("CaptionFlowWorker error: {err}");
             proto.error(&err);
@@ -204,7 +230,7 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         let managed = runtime_assets::install_nemotron(
             &support_root,
             backend,
-            want_tx,
+            false,
             diar,
             allow_network,
             &cancelled,
@@ -221,14 +247,16 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
             cfg[key] = managed[key].clone();
         }
         if want_tx {
-            for key in [
-                "translation_backend",
-                "translation_model_type",
-                "translation_model",
-                "llama_server",
-            ] {
-                cfg[key] = managed[key].clone();
-            }
+            cfg["translation_backend"] = managed["translation_backend"].clone();
+            cfg["translation_model_type"] = managed["translation_model_type"].clone();
+            runtime_assets::configure_translation(
+                &mut cfg,
+                &support_root,
+                backend,
+                allow_network,
+                &cancelled,
+                &|msg| proto.status(msg),
+            )?;
         }
     }
 
@@ -271,21 +299,22 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
             .as_array()
             .is_some_and(|targets| !targets.is_empty())
         {
-            let (model, server) = runtime_assets::install_translation(
+            cfg["translation_backend"] = managed["translation_backend"].clone();
+            cfg["translation_model_type"] = managed["translation_model_type"].clone();
+            runtime_assets::configure_translation(
+                &mut cfg,
                 root,
                 backend,
-                None,
                 allow_network,
                 &cancelled,
                 &progress,
             )?;
-            cfg["translation_backend"] = managed["translation_backend"].clone();
-            cfg["translation_model_type"] = managed["translation_model_type"].clone();
-            cfg["translation_model"] = json!(model);
-            cfg["llama_server"] = json!(server);
         }
     }
 
+    if let Some(message) = cfg["translation_warning"].as_str() {
+        proto.status(message);
+    }
     let native_sdk = cfg
         .get("native_sdk")
         .and_then(Value::as_str)
@@ -408,90 +437,115 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         Some(on_activity),
     ));
 
+    let profile = cfg
+        .get("profile")
+        .and_then(Value::as_str)
+        .unwrap_or("Automatic");
     let translations = if !targets.is_empty() {
-        let backend = cfg
-            .get("translation_backend")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if backend != "llama" {
-            return Err(format!(
-                "Native worker only supports llama translation backend (got '{backend}')."
-            ));
-        }
-        let llama_server = cfg
-            .get("llama_server")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Missing llama_server in configuration.".to_owned())?
-            .to_owned();
-        let translation_model = cfg
-            .get("translation_model")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Missing translation_model in configuration.".to_owned())?
-            .to_owned();
-        let translation_model_type = cfg
-            .get("translation_model_type")
-            .and_then(Value::as_str)
-            .unwrap_or("hunyuan_v1_dense")
-            .to_owned();
-        let translation_threads = cfg
-            .get("translation_threads")
-            .and_then(Value::as_u64)
-            .unwrap_or(2) as u32;
-        let llama_device = cfg
-            .get("llama_device")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let start = || -> Result<TranslationDispatcher, String> {
+            let backend = cfg
+                .get("translation_backend")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if backend != "llama" {
+                return Err(format!(
+                    "Native worker only supports llama translation backend (got '{backend}')."
+                ));
+            }
+            let llama_server = cfg
+                .get("llama_server")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing llama_server in configuration.".to_owned())?
+                .to_owned();
+            let translation_model = cfg
+                .get("translation_model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing translation_model in configuration.".to_owned())?
+                .to_owned();
+            let translation_model_type = cfg
+                .get("translation_model_type")
+                .and_then(Value::as_str)
+                .unwrap_or("hunyuan_v1_dense")
+                .to_owned();
+            let translation_threads = cfg
+                .get("translation_threads")
+                .and_then(Value::as_u64)
+                .unwrap_or(2) as u32;
+            let llama_device = cfg
+                .get("llama_device")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
 
-        proto.status("Loading translation model…");
-        let llama_cfg = LlamaConfig {
-            llama_server,
-            translation_model,
-            translation_model_type,
-            gpu,
-            translation_threads,
-            llama_device,
+            proto.status("Loading translation model…");
+            let llama_cfg = LlamaConfig {
+                llama_server,
+                translation_model,
+                translation_model_type,
+                gpu,
+                translation_threads,
+                llama_device,
+            };
+            let tx_proto = Arc::clone(proto);
+            let err_proto = Arc::clone(proto);
+            let backlog_inbox = Arc::clone(&inbox);
+            TranslationDispatcher::start(
+                targets,
+                Duration::from_millis(if profile == "Live" { 400 } else { 600 }),
+                Arc::new(move || backlog_inbox.queued_samples()),
+                dictation,
+                Arc::new(move |msg| {
+                    if dictation {
+                        err_proto.error(msg)
+                    } else {
+                        err_proto.status(&format!(
+                            "Translation unavailable. Original captions continue. {msg}"
+                        ))
+                    }
+                }),
+                move || {
+                    let emit_tx = Arc::new(
+                        move |revision: u64,
+                              caption_id: &str,
+                              language: &str,
+                              text: &str,
+                              is_final: bool| {
+                            tx_proto.emit(json!({
+                                "type": "translation",
+                                "revision": revision,
+                                "caption_id": caption_id,
+                                "language": language,
+                                "text": text,
+                                "cached_tokens": 0,
+                                "final": is_final,
+                            }));
+                        },
+                    );
+                    let translator = LlamaTranslator::start(&llama_cfg, emit_tx)?;
+                    Ok(Box::new(translator))
+                },
+            )
         };
-        let tx_proto = Arc::clone(proto);
-        let err_proto = Arc::clone(proto);
-        let backlog_inbox = Arc::clone(&inbox);
-        Some(TranslationDispatcher::start(
-            targets,
-            Duration::from_millis(600),
-            Arc::new(move || backlog_inbox.queued_samples()),
-            dictation,
-            Arc::new(move |msg| err_proto.error(msg)),
-            move || {
-                let emit_tx = Arc::new(
-                    move |revision: u64,
-                          caption_id: &str,
-                          language: &str,
-                          text: &str,
-                          is_final: bool| {
-                        tx_proto.emit(json!({
-                            "type": "translation",
-                            "revision": revision,
-                            "caption_id": caption_id,
-                            "language": language,
-                            "text": text,
-                            "cached_tokens": 0,
-                            "final": is_final,
-                        }));
-                    },
-                );
-                let translator = LlamaTranslator::start(&llama_cfg, emit_tx)?;
-                Ok(Box::new(translator))
-            },
-        )?)
+        match start() {
+            Ok(tx) => Some(tx),
+            Err(e) if dictation => return Err(e),
+            Err(e) => {
+                proto.status(&format!(
+                    "Translation unavailable. Original captions continue. {e}"
+                ));
+                None
+            }
+        }
     } else {
         None
     };
 
-    let translation_partials = cfg
-        .get("translation_partials")
-        .and_then(Value::as_bool)
-        .unwrap_or(native_backend != "cpu");
+    let translation_partials = !matches!(profile, "Accurate" | "Battery saver")
+        && cfg
+            .get("translation_partials")
+            .and_then(Value::as_bool)
+            .unwrap_or(native_backend != "cpu");
 
     let reader_inbox = Arc::clone(&inbox);
     let reader_thread = thread::spawn(move || {
@@ -512,6 +566,7 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         "streaming": cohere.is_none(),
     }));
 
+    let mut warned = false;
     let mut revision: u64 = 0;
     let mut publish = |utterance: u64,
                        text: &str,
@@ -524,10 +579,10 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
         }
         revision += 1;
         let caption_id = utterance.to_string();
-        if let Some(diar) = &diarization {
-            if let Some((start, end)) = inbox.utterance_range(utterance) {
-                diar.register(&caption_id, start, end);
-            }
+        if let Some(diar) = &diarization
+            && let Some((start, end)) = inbox.utterance_range(utterance)
+        {
+            diar.register(&caption_id, start, end);
         }
         let backlog_seconds = inbox.queued_samples() as f64 / SAMPLE_RATE as f64;
         let mut payload = json!({
@@ -540,20 +595,30 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
             "latency": latency,
             "backlog_seconds": backlog_seconds,
             "revisable": true,
+            "audio_range":inbox.utterance_range(utterance),
         });
         if let Some(processed) = audio_processed {
             payload["audio_processed_seconds"] = json!(processed);
         }
         proto.emit(payload);
-        if let Some(tx) = &translations {
-            if is_final || translation_partials {
-                tx.submit(
-                    utterance,
-                    text.to_owned(),
-                    source_language.clone(),
-                    revision,
-                    is_final,
-                )?;
+        if let Some(tx) = &translations
+            && (is_final || translation_partials)
+            && let Err(e) = tx.submit(
+                utterance,
+                text.to_owned(),
+                source_language.clone(),
+                revision,
+                is_final,
+            )
+        {
+            if dictation {
+                return Err(e);
+            }
+            if !warned {
+                proto.status(&format!(
+                    "Translation incomplete. Original captions continue. {e}"
+                ));
+                warned = true;
             }
         }
         Ok(())
@@ -564,6 +629,11 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
             SAMPLE_RATE * 3
         } else {
             SAMPLE_RATE * 3 / 2
+        };
+        let draft_interval = match profile {
+            "Live" => draft_interval / 2,
+            "Battery saver" => draft_interval * 2,
+            _ => draft_interval,
         };
         run_cohere(&inbox, model, draft_interval, dictation, &mut publish)
     } else if let Some(recognizer) = nemotron {
@@ -624,11 +694,23 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
     };
 
     stream_result?;
-    tx_result?;
+    if dictation {
+        tx_result?;
+    }
     if let Some(err) = inbox.error() {
         return Err(err);
     }
     Ok(())
+}
+
+fn draft_stride(base: usize, backlog: usize) -> usize {
+    if backlog >= SAMPLE_RATE * 2 {
+        usize::MAX
+    } else if backlog >= SAMPLE_RATE / 2 {
+        base * 2
+    } else {
+        base
+    }
 }
 
 fn run_cohere(
@@ -647,7 +729,9 @@ fn run_cohere(
         let started = Instant::now();
         if samples.len() >= MIN_AUDIO
             && (job.is_final && samples.len() > decoded_samples
-                || !dictation && samples.len() - decoded_samples >= draft_interval)
+                || !dictation
+                    && samples.len() - decoded_samples
+                        >= draft_stride(draft_interval, inbox.queued_samples()))
         {
             let text = model.transcribe(&samples)?;
             decoded_samples = samples.len();

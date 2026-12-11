@@ -29,6 +29,7 @@ actions!(
         Quit,
         Close,
         Listen,
+        FinishNow,
         TranscribeAudioFile,
         DictationShortcut,
         Preview,
@@ -36,6 +37,8 @@ actions!(
         Fullscreen,
         CopyCaptions,
         ShowHistory,
+        Audience,
+        FreezeAudience,
         Privacy,
         Settings,
         Escape,
@@ -124,6 +127,11 @@ fn color(v: &Value) -> Hsla {
     .into()
 }
 struct CaptionFlow {
+    margin: f32,
+    translation_scale: f32,
+    profile: &'static str,
+    audience: bool,
+    frozen: Option<Rc<document::LiveState>>,
     focus: FocusHandle,
     engine: Rc<Engine>,
     state: Value,
@@ -155,11 +163,18 @@ impl CaptionFlow {
         cx: &mut Context<Self>,
         engine: Rc<Engine>,
         offline_only: bool,
+        initial: Option<Value>,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
-        let state = engine.poll().unwrap_or(json!({}));
+        let audience = initial.is_some();
+        let state = initial.or_else(|| engine.poll()).unwrap_or(json!({}));
         Self {
+            margin: 0.065,
+            translation_scale: 1.,
+            profile: "Automatic",
+            audience,
+            frozen: None,
             focus,
             engine,
             state,
@@ -186,6 +201,48 @@ impl CaptionFlow {
             custom_language: None,
         }
     }
+    fn open_audience(&self, cx: &mut Context<Self>) {
+        let owner = cx.entity();
+        let margin = self.margin;
+        let scale = self.translation_scale;
+        let initial = self.state.clone();
+        let engine = self.engine.clone();
+        let offline = self.offline_only;
+        let frozen = self.frozen.clone();
+        let result = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("CaptionFlow Audience".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut view = Self::new(window, cx, engine, offline, Some(initial));
+                    view.margin = margin;
+                    view.translation_scale = scale;
+                    view.frozen = frozen;
+                    cx.observe(&owner, |this, owner, cx| {
+                        let parent = owner.read(cx);
+                        if parent.frozen.is_none() {
+                            this.state = parent.state.clone();
+                        }
+                        this.margin = parent.margin;
+                        this.translation_scale = parent.translation_scale;
+                        this.frozen = parent.frozen.clone();
+                        cx.notify();
+                    })
+                    .detach();
+                    view
+                })
+            },
+        );
+        if let Err(e) = result {
+            eprintln!("Cannot open audience window: {e}");
+        }
+    }
+
     fn start_polling(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -260,7 +317,10 @@ impl CaptionFlow {
     fn flag(&self, key: &str) -> bool {
         self.state[key].as_bool().unwrap_or(false)
     }
-    fn command(&mut self, value: Value, cx: &mut Context<Self>) {
+    fn command(&mut self, mut value: Value, cx: &mut Context<Self>) {
+        if matches!(value["type"].as_str(), Some("start" | "transcribeFile")) {
+            value["profile"] = json!(self.profile);
+        }
         self.engine.command(value);
         if let Some(state) = self.engine.poll() {
             self.state = state;
@@ -275,6 +335,7 @@ impl CaptionFlow {
         let active = self.flag("active");
         if !active {
             self.history_view = None;
+            self.frozen = None;
         }
         self.command(json!({"type": if active { "stop" } else { "start" }}), cx);
     }
@@ -323,7 +384,9 @@ impl CaptionFlow {
         if preferences["displayMode"] != "Translation" {
             let text = match &transcript {
                 Some(transcript) => transcript.original.clone(),
-                None => live.original.plain_text(document::PresentationMode::Transcript),
+                None => live
+                    .original
+                    .plain_text(document::PresentationMode::Transcript),
             };
             lanes.push(text);
         }
@@ -401,6 +464,18 @@ impl CaptionFlow {
 }
 impl Render for CaptionFlow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.audience {
+            let canvas = self.render_canvas(window, false, 0., 0., cx);
+            return div()
+                .size_full()
+                .flex()
+                .key_context("CaptionFlow")
+                .track_focus(&self.focus)
+                .on_action(|_: &Close, window, _| window.remove_window())
+                .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
+                .child(canvas)
+                .into_any_element();
+        }
         let p = Palette::new(matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -444,6 +519,20 @@ impl Render for CaptionFlow {
             .font_family(".SystemUIFont")
             .text_size(px(13.))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.reveal_controls(cx)))
+            .on_action(cx.listener(|this, _: &Audience, _, cx| this.open_audience(cx)))
+            .on_action(cx.listener(|this, _: &FreezeAudience, _, cx| {
+                this.frozen = if this.frozen.is_some() {
+                    None
+                } else {
+                    Some(Rc::new(document::LIVE.lock().unwrap().clone()))
+                };
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FinishNow, _, cx| {
+                if this.flag("active") || this.flag("stopping") {
+                    this.command(json!({"type":"finishNow"}), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Listen, _, cx| this.listen(cx)))
             .on_action(cx.listener(|this, _: &TranscribeAudioFile, _, cx| {
                 if !this.flag("active") && !this.flag("installing") {
@@ -479,13 +568,63 @@ impl Render for CaptionFlow {
             .on_action(cx.listener(|this, _: &ShowModels, _, cx| this.show_tab(2, cx)))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| this.update_app(cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.custom_language.take().is_some() {
+                if let Some(v) = this
+                    .history_view
+                    .as_mut()
+                    .filter(|v| v.searching || v.rename.is_some())
+                {
+                    v.searching = false;
+                    v.rename = None;
+                    v.query.clear();
+                    v.hits = None;
+                    cx.notify();
+                } else if this.custom_language.take().is_some() {
                     cx.notify();
                 } else {
                     this.handle_escape(window, cx);
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if let Some(v) = this
+                    .history_view
+                    .as_mut()
+                    .filter(|v| v.searching || v.rename.is_some())
+                {
+                    let key = &event.keystroke;
+                    let buf = v.rename.as_mut().unwrap_or(&mut v.query);
+                    match key.key.as_str() {
+                        "enter" => v.submit_input(),
+                        "backspace" => {
+                            buf.pop();
+                        }
+                        "v" if key.modifiers.platform || key.modifiers.control => {
+                            if let Some(text) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                            {
+                                buf.extend(
+                                    text.chars()
+                                        .filter(|c| !c.is_control())
+                                        .take(120usize.saturating_sub(buf.chars().count())),
+                                );
+                            }
+                        }
+                        _ if !key.modifiers.control
+                            && !key.modifiers.platform
+                            && buf.chars().count() < 120 =>
+                        {
+                            if let Some(ch) = key
+                                .key_char
+                                .as_ref()
+                                .filter(|s| !s.chars().any(char::is_control))
+                            {
+                                buf.push_str(ch);
+                            }
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                    return;
+                }
                 if let Some(buf) = this.custom_language.as_mut() {
                     match event.keystroke.key.as_str() {
                         "enter" => {
@@ -523,6 +662,16 @@ impl Render for CaptionFlow {
                 }
             }))
             .when(!fullscreen, |el| el.child(self.control_bar(p, window, cx)))
+            .when(self.frozen.is_some(), |el| {
+                el.child(
+                    Self::button("unfreeze", "Audience paused · Resume", true, false, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.frozen = None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -544,6 +693,7 @@ impl Render for CaptionFlow {
                         .child(self.control_bar(p, window, cx)),
                 )
             })
+            .into_any_element()
     }
 }
 fn main() {
@@ -564,6 +714,8 @@ fn main() {
             KeyBinding::new("cmd-alt-i", Inspector, Some("CaptionFlow")),
             KeyBinding::new("ctrl-cmd-f", Fullscreen, Some("CaptionFlow")),
             KeyBinding::new("cmd-shift-c", CopyCaptions, Some("CaptionFlow")),
+            KeyBinding::new("cmd-shift-a", Audience, Some("CaptionFlow")),
+            KeyBinding::new("cmd-shift-f", FreezeAudience, Some("CaptionFlow")),
             KeyBinding::new("cmd-shift-h", ShowHistory, Some("CaptionFlow")),
             KeyBinding::new("cmd-,", Settings, Some("CaptionFlow")),
             KeyBinding::new("escape", Escape, Some("CaptionFlow")),
@@ -598,6 +750,7 @@ fn main() {
                     MenuItem::action("Transcribe Audio File…", TranscribeAudioFile),
                     #[cfg(target_os = "macos")]
                     MenuItem::action("Dictation Shortcut…", DictationShortcut),
+                    MenuItem::action("Finish Now and Cancel Pending Captions", FinishNow),
                     MenuItem::action("Preview Appearance", Preview),
                     MenuItem::separator(),
                     MenuItem::action("Copy Transcript", CopyCaptions),
@@ -608,6 +761,8 @@ fn main() {
             Menu {
                 name: "View".into(),
                 items: vec![
+                    MenuItem::action("Open Audience Window", Audience),
+                    MenuItem::action("Pause or Resume Audience", FreezeAudience),
                     MenuItem::action("Captions", ShowCaptions),
                     MenuItem::action("Transcript", ShowTranscript),
                     MenuItem::separator(),
@@ -650,7 +805,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| CaptionFlow::new(window, cx, engine, offline_only));
+                let view = cx.new(|cx| CaptionFlow::new(window, cx, engine, offline_only, None));
                 view.update(cx, |_, cx| CaptionFlow::start_polling(cx));
                 if smoke_test {
                     view.update(cx, |this, cx| {

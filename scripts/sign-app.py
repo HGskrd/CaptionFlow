@@ -19,6 +19,12 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+def signing_options():
+    if os.environ.get("CAPTIONFLOW_NOTARY_PROFILE"):
+        return ["--timestamp", "--options", "runtime"]
+    return ["--timestamp=none"]
+
+
 def sign_nested_runtime(app, identity, keychain=None, runtime_only=False):
     runtime = app if runtime_only else app / 'Contents/Resources/python'
     if not runtime.exists():
@@ -33,13 +39,13 @@ def sign_nested_runtime(app, identity, keychain=None, runtime_only=False):
         # Keep a verified cached runtime byte-identical across app releases.
         # Re-signing every dependency would turn an app-only update into a full
         # runtime download even when none of its dependencies changed.
-        if len(identity) == 40 and all(character in '0123456789abcdefABCDEF' for character in identity):
+        if not os.environ.get('CAPTIONFLOW_NOTARY_PROFILE') and len(identity) == 40 and all(character in '0123456789abcdefABCDEF' for character in identity):
             valid = subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '--test-requirement',
                                     '=certificate leaf = H"' + identity + '"', str(path)],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if valid.returncode == 0:
                 continue
-        command = ['/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none']
+        command = ['/usr/bin/codesign', '--force', '--sign', identity, *signing_options()]
         if keychain:
             command += ['--keychain', str(keychain)]
         run(*command, str(path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -49,11 +55,13 @@ def main():
     runtime_only = sys.argv[1] == "--runtime-only"
     app = Path(sys.argv[2] if runtime_only else sys.argv[1]).resolve()
     supplied = os.environ.get('CAPTIONFLOW_SIGNING_IDENTITY')
+    if os.environ.get("CAPTIONFLOW_NOTARY_PROFILE") and (not supplied or supplied == "-"):
+        raise SystemExit("Set CAPTIONFLOW_SIGNING_IDENTITY to a Developer ID Application identity.")
     if supplied:
         sign_nested_runtime(app, supplied, runtime_only=runtime_only)
         if runtime_only: return
         sign_nested_runtime(app / 'Contents/Resources/offline/runtimes', supplied, runtime_only=True)
-        run('/usr/bin/codesign', '--force', '--sign', supplied, str(app))
+        run('/usr/bin/codesign', '--force', '--sign', supplied, *signing_options(), str(app))
         return
     keychain = Path.home() / 'Library/Keychains/login.keychain-db'
     found = subprocess.run(['/usr/bin/security', 'find-certificate', '-c', NAME, '-p', str(keychain)],

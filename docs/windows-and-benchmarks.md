@@ -1,3 +1,5 @@
+> This page documents the earlier Qt performance lab. For the current GPUI application, see [live sessions and replay](live-sessions.md) and [release instructions](releases.md).
+
 # CUDA-free Windows preview and performance lab
 
 The Windows x64 preview uses a Qt desktop shell, stateful Nemotron 3.5 streaming ASR through NVIDIA NeMo-Speech.cpp 0.3.0, and Hy-MT2 1.8B Q4_K_M through llama.cpp b12110. Speech weights are Q8_0. The native macOS SwiftUI/MLX app remains available; the portable shell also runs on Mac with Metal for backend testing.

@@ -135,10 +135,11 @@ final class AppState: ObservableObject {
             }
         }
     }
+    var finalOnlyTargets: [String] = []
     var processingProfile = "Automatic"
     private var workerConfiguration: [String: Any] {
         [
-            "type": "configure", "profile": processingProfile, "speech_model": preferences.effectiveSpeechModel,
+            "type": "configure", "profile": processingProfile, "final_only": finalOnlyTargets, "speech_model": preferences.effectiveSpeechModel,
             "diarization_model": preferences.diarizationModel ?? "",
             "translation_model": preferences.effectiveTranslationModel, "targets": preferences.displayMode == .original ? [] : preferences.targets,
             "source_language": preferences.effectiveSourceLanguage, "allow_downloads": WorkerBridge.offlineAssets == nil && preferences.allowDownloads,

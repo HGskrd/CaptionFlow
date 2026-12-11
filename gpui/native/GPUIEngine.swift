@@ -82,6 +82,7 @@ final class GPUIEngine: NSObject {
     func command(_ command: [String: Any]) {
         let type = command["type"] as? String ?? ""
         if type == "start" || type == "transcribeFile" {
+            state.finalOnlyTargets = command["final_only"] as? [String] ?? []
             state.processingProfile = command["profile"] as? String ?? "Automatic"
         }
         switch type {

@@ -2,6 +2,10 @@ name: Windows installer
 on:
   workflow_dispatch:
     inputs:
+      validation_only:
+        description: Keep validation artifacts for two days and skip optional signing
+        type: boolean
+        default: false
       diagnose_run:
         description: Diagnose an existing Windows package run instead of building (optional)
         required: false
@@ -31,6 +35,7 @@ permissions:
   contents: read
 jobs:
   gpui:
+    timeout-minutes: 45
     if: inputs.diagnose_run == '' && inputs.package_run == ''
     runs-on: windows-latest
     permissions:
@@ -89,7 +94,7 @@ jobs:
             ${{ github.workspace }}\gpui\target\release\CaptionFlowGPUI.exe
             ${{ github.workspace }}\gpui\target\release\CaptionFlowWorker.exe
             ${{ github.workspace }}\gpui\target\release\CaptionFlowAudio.exe
-          enabled: ${{ vars.WINDOWS_SIGNING_ENABLED }}
+          enabled: ${{ inputs.validation_only && 'false' || vars.WINDOWS_SIGNING_ENABLED }}
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
@@ -98,12 +103,14 @@ jobs:
           profile: ${{ vars.WINDOWS_SIGNING_PROFILE }}
       - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: GPUI-Windows
           path: |
             gpui/target/release/CaptionFlowGPUI.exe
             gpui/target/release/CaptionFlowWorker.exe
             gpui/target/release/CaptionFlowAudio.exe
   build:
+    timeout-minutes: 30
     if: inputs.cohere_offline != true && inputs.diagnose_run == '' && inputs.package_run == ''
     needs: gpui
     runs-on: ubuntu-24.04
@@ -137,6 +144,7 @@ jobs:
         run: python scripts/build-windows.py --offline-models
       - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: CaptionFlow-Windows
           path: |
             dist/CaptionFlow-Setup-All-in-One.exe
@@ -144,6 +152,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: inputs.offline_models == true
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: CaptionFlow-Windows-Offline
           path: dist/CaptionFlow-Windows-x64-Offline.zip
   test:
@@ -187,7 +196,7 @@ jobs:
       - uses: ./.github/actions/sign-windows
         with:
           files: ${{ github.workspace }}\dist\CaptionFlow-Setup-All-in-One.exe
-          enabled: ${{ vars.WINDOWS_SIGNING_ENABLED }}
+          enabled: ${{ inputs.validation_only && 'false' || vars.WINDOWS_SIGNING_ENABLED }}
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
@@ -206,7 +215,7 @@ jobs:
       - uses: ./.github/actions/sign-windows
         with:
           files: ${{ github.workspace }}\dist\CaptionFlow-Setup.exe
-          enabled: ${{ vars.WINDOWS_SIGNING_ENABLED }}
+          enabled: ${{ inputs.validation_only && 'false' || vars.WINDOWS_SIGNING_ENABLED }}
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
@@ -218,6 +227,7 @@ jobs:
         run: ./scripts/test-windows-installers.ps1 -Directory dist -OnlineInstaller CaptionFlow-Setup-Loopback-Test.exe
       - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: CaptionFlow-Windows-verified
           path: |
             dist/CaptionFlow-Setup.exe
@@ -228,6 +238,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: Windows-model-evidence
           path: |
             dist/phonon-offline.json
@@ -275,7 +286,7 @@ jobs:
       - uses: ./.github/actions/sign-windows
         with:
           files: ${{ github.workspace }}\dist\windows-cohere-offline\CaptionFlow-Setup-Cohere-Offline-x64.exe
-          enabled: ${{ vars.WINDOWS_SIGNING_ENABLED }}
+          enabled: ${{ inputs.validation_only && 'false' || vars.WINDOWS_SIGNING_ENABLED }}
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
@@ -286,12 +297,13 @@ jobs:
         run: python scripts/test-windows-cohere.py dist/windows-cohere-offline/CaptionFlow-Setup-Cohere-Offline-x64.exe dist/windows-cohere-offline/acceptance.json
       - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: CaptionFlow-Windows-Cohere-Offline-x64
           path: dist/windows-cohere-offline/
           compression-level: 0
           if-no-files-found: error
   mac:
-    if: inputs.cohere_offline != true && inputs.diagnose_run == '' && inputs.package_run == ''
+    if: inputs.validation_only != true && inputs.cohere_offline != true && inputs.diagnose_run == '' && inputs.package_run == ''
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -320,5 +332,6 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: Windows-startup-diagnostics
           path: dist/imports.json

@@ -13,6 +13,8 @@ pub(crate) struct HistoryView {
     selection: Option<(Summary, Option<Arc<Transcript>>)>,
     copied: Option<String>,
     pub query: String,
+    pub edit: Option<(usize, String, usize)>,
+    translating: Option<Arc<()>>,
     pub rename: Option<String>,
     pub searching: bool,
     pub hits: Option<Vec<String>>,
@@ -22,7 +24,9 @@ pub(crate) struct HistoryView {
 impl HistoryView {
     fn select(&mut self, summary: Summary) {
         self.rename = None;
+        self.edit = None;
         self.copied = None;
+        self.translating = None;
         self.error = None;
         let transcript = match HISTORY.lock().unwrap().open(&summary) {
             Ok(transcript) => Some(transcript),
@@ -32,6 +36,66 @@ impl HistoryView {
             }
         };
         self.selection = Some((summary, transcript));
+    }
+
+    fn begin_edit(&mut self, index: usize) {
+        if let Some((_, Some(t))) = &self.selection
+            && let Some((_, text)) = t.cues().find(|(i, _)| *i == index)
+        {
+            self.edit = Some((index, text.to_owned(), text.len()));
+            self.searching = false;
+            self.rename = None;
+        }
+    }
+
+    fn save_edit(&mut self) {
+        if let Some((i, text, _)) = &self.edit
+            && let Some((s, Some(t))) = &self.selection
+        {
+            let result = HISTORY.lock().unwrap().correct(&s.id, t, *i, text);
+            match result {
+                Ok(summary) => self.select(summary),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+    }
+
+    pub fn edit_key(&mut self, key: &gpui::Keystroke, cx: &mut Context<CaptionFlow>) {
+        let Some((_, text, pos)) = &mut self.edit else {
+            return;
+        };
+        let prev = text[..*pos]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i);
+        let next = *pos + text[*pos..].chars().next().map_or(0, char::len_utf8);
+        let shortcut = key.modifiers.platform || key.modifiers.control;
+        match key.key.as_str() {
+            "enter" => self.save_edit(),
+            "left" => *pos = prev,
+            "right" => *pos = next,
+            "home" => *pos = 0,
+            "end" => *pos = text.len(),
+            "backspace" => {
+                text.replace_range(prev..*pos, "");
+                *pos = prev;
+            }
+            "delete" => text.replace_range(*pos..next, ""),
+            _ => {
+                let content = if shortcut && key.key == "v" {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                } else if !shortcut {
+                    key.key_char.clone()
+                } else {
+                    None
+                };
+                if let Some(value) = content {
+                    let value: String = value.chars().filter(|c| !c.is_control()).collect();
+                    text.insert_str(*pos, &value);
+                    *pos += value.len();
+                }
+            }
+        }
     }
 
     pub fn submit_input(&mut self) {
@@ -66,6 +130,7 @@ impl HistoryView {
             .find(|s| self.hits.as_ref().is_none_or(|ids| ids.contains(&s.id)))
             .cloned();
         drop(h);
+        self.translating = None;
         self.selection = None;
         if let Some(s) = next {
             self.select(s);
@@ -155,6 +220,140 @@ impl CaptionFlow {
             self.history_view = Some(view);
         }
         cx.notify();
+    }
+
+    fn edit_controls(
+        &self,
+        view: &HistoryView,
+        transcript: &Transcript,
+        first: usize,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let mut row = div().flex().flex_wrap().items_center().gap_2();
+        if let Some((index, text, pos)) = &view.edit {
+            let prev = transcript.cues().take_while(|(i, _)| i < index).last();
+            let next = transcript.cues().find(|(i, _)| i > index);
+            let dirty = transcript
+                .cues()
+                .find(|(i, _)| i == index)
+                .is_some_and(|(_, original)| original != text);
+            row = row.child(format!("Cue {}", index + 1));
+            for (label, cue) in [("Previous", prev), ("Next", next)] {
+                if !dirty && let Some((i, _)) = cue {
+                    row = row.child(Self::button(label, label, false, false, p).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(v) = &mut this.history_view {
+                                v.begin_edit(i);
+                                cx.notify();
+                            }
+                        }),
+                    ));
+                }
+            }
+            row = row.child(
+                Self::button("save-edit", "Save correction", true, false, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(v) = &mut this.history_view {
+                            v.save_edit();
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+            row=row.child(div().w_full().child(format!("{}▏{}",&text[..*pos],&text[*pos..])))
+                            .child(div().text_color(p.muted).child("Changing the source clears this cue’s translations. Save before moving. Esc cancels."));
+        } else if view.translating.is_none() {
+            row = row.child(
+                Self::button("edit-cue", "Edit source…", false, false, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(v) = &mut this.history_view {
+                            v.begin_edit(first);
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+            if !self.offline_only && !self.flag("offlineOnly") && !self.flag("active") {
+                for (i, lang) in self.state["preferences"]["targets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .enumerate()
+                {
+                    let lang = lang.to_owned();
+                    row = row.child(
+                        Self::button(
+                            ("translate-history", i),
+                            format!("Retranslate · {lang}"),
+                            false,
+                            false,
+                            p,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.retranslate(lang.clone(), cx)),
+                        ),
+                    );
+                }
+            }
+        }
+        row
+    }
+
+    fn retranslate(&mut self, language: String, cx: &mut Context<Self>) {
+        if self.flag("active") || self.offline_only || self.flag("offlineOnly") {
+            return;
+        }
+        let backend = crate::local_job::backend(&self.state);
+        let Some(view) = self
+            .history_view
+            .as_mut()
+            .filter(|v| v.translating.is_none())
+        else {
+            return;
+        };
+        let Some((_, Some(old))) = &view.selection else {
+            return;
+        };
+        let old = old.clone();
+        let data = old.clone();
+        let token = Arc::new(());
+        let job = Arc::downgrade(&token);
+        let pending = job.clone();
+        view.translating = Some(token);
+        view.error = Some(format!("Translating into {language} locally with Hy-MT2…"));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { data.translated(&language, &backend, pending) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = &mut this.history_view else {
+                    return;
+                };
+                let Some((s, Some(t))) = &view.selection else {
+                    return;
+                };
+                if job.upgrade().is_none() || !Arc::ptr_eq(t, &old) {
+                    return;
+                }
+                view.translating = None;
+                let result =
+                    result.and_then(|next| HISTORY.lock().unwrap().replace(&s.id, &old, next));
+                match result {
+                    Ok(s) => {
+                        view.select(s);
+                        view.error = Some("Translation saved.".into());
+                    }
+                    Err(e) => view.error = Some(format!("Translation unchanged. {e}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn export_selected(&self, ext: &'static str, cx: &mut Context<Self>) {
@@ -310,6 +509,7 @@ impl CaptionFlow {
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(v) = &mut this.history_view {
                         v.rename = None;
+                        v.edit = None;
                         v.searching = true;
                         cx.notify();
                     }
@@ -384,6 +584,7 @@ impl CaptionFlow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(v) = &mut this.history_view {
                                     v.searching = false;
+                                    v.edit = None;
                                     v.rename = Some(String::new());
                                     cx.notify();
                                 }
@@ -403,6 +604,9 @@ impl CaptionFlow {
                                 }),
                         ),
                 )
+                .when_some(transcript.cues().next(), |el, (first, _)| {
+                    el.child(self.edit_controls(view, transcript, first, p, cx))
+                })
                 .when(summary.incomplete, |el| {
                     el.child(div().text_color(p.muted).child(
                         "This session was interrupted or has missing captions or translations.",

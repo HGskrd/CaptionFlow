@@ -252,6 +252,25 @@ def configure_mlx_memory():
     mx.set_cache_limit(256 * 1024 * 1024)
 
 
+def score_revision(model, prompt, candidate, window):
+    import mlx.core as mx
+    if not candidate or not prompt:
+        raise ValueError("Both prompt and candidate must contain tokens")
+    if len(prompt) + len(candidate) > 1024:
+        raise ValueError("Use a single short caption per trial")
+    positions = mx.array([prompt + candidate[:-1]])
+    logits = model(positions)[0, len(prompt)-1:].astype(mx.float32)
+    logp = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+    chosen = mx.take_along_axis(logp, mx.array(candidate)[:, None], axis=-1)[:, 0]
+    suffix = logp[-window:]
+    best = mx.sort(mx.topk(suffix, 2, axis=-1), axis=-1)
+    entropy = -mx.sum(mx.exp(suffix) * suffix, axis=-1)
+    return {"tokens": len(candidate), "mean_log_probability": float(mx.mean(chosen).item()),
+            "suffix_log_probability": chosen[-window:].tolist(),
+            "suffix_entropy": entropy.tolist(),
+            "suffix_margin": (best[:, 1] - best[:, 0]).tolist()}
+
+
 class PrefixTranslator:
     def __init__(self, model_path):
         configure_mlx_memory()
@@ -267,6 +286,24 @@ class PrefixTranslator:
         probe = make_prompt_cache(self.model)
         self.editable_cache = can_trim_prompt_cache(probe) and all(hasattr(layer, "offset") for layer in probe)
         self.states = {}
+        self.rescore = os.environ.get("CAPTIONFLOW_EXPERIMENTAL_RESCORE") == "1"
+        self.previous = {}
+
+    def hold_revision(self, language, caption_id, tokens):
+        # A likely prior suffix can stay visible until its replacement is complete.
+        prior = self.previous.get(language)
+        if not prior or prior[0] != caption_id or len(tokens) > 256:
+            return False
+        candidate = self.tokenizer.encode(prior[1], add_special_tokens=False)
+        if not candidate or len(candidate) > 96:
+            return False
+        try:
+            result = score_revision(self.model, tokens, candidate, 16)
+            return min(result["suffix_log_probability"]) > -2.0
+        except Exception:
+            self.rescore = False
+            emit("status", message="Experimental scoring disabled. Continuing translation.")
+            return False
 
     def translate(self, text, language, source_language, revision, caption_id):
         from mlx_lm import stream_generate
@@ -274,6 +311,7 @@ class PrefixTranslator:
         from mlx_lm.sample_utils import make_sampler
         messages = translation_messages(self.model_type, text, language)
         tokens = self.tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=True)
+        hold = self.rescore and self.hold_revision(language, caption_id, tokens)
         state = self.states.get(language) if self.editable_cache else None
         if state is None:
             state = {"cache": make_prompt_cache(self.model), "tokens": []}
@@ -293,16 +331,19 @@ class PrefixTranslator:
                                      max_tokens=160, sampler=make_sampler(temp=0.0)):
             text_out += chunk.text
             visible = visible_words(text_out)
-            if visible and visible != last_visible:
+            if not hold and visible and visible != last_visible:
                 last_visible = visible
                 emit("translation", revision=revision, caption_id=caption_id, language=language, text=visible, cached_tokens=reuse, final=False)
+        if self.rescore:
+            self.previous[language] = (caption_id, text_out.strip())
         emit("translation", revision=revision, caption_id=caption_id, language=language, text=text_out.strip(), cached_tokens=reuse, final=True)
 
 
 class TranslationDispatcher:
     """Runs translation off the speech loop and keeps only useful live revisions."""
     def __init__(self, model_path, targets, translator_factory=PrefixTranslator, partial_interval=0.6,
-                 speech_backlog=lambda: 0, dictation=False):
+                 speech_backlog=lambda: 0, dictation=False, final_only=()):
+        self.final_only = set(final_only or ())
         self.model_path = model_path
         self.translator_factory = translator_factory
         self.translator = None
@@ -383,6 +424,8 @@ class TranslationDispatcher:
                     next_partial = now + self.partial_interval
                 utterance, text, language, revision, final = job
                 for target in self.targets:
+                    if not final and target in self.final_only:
+                        continue
                     if not final and (self.speech_backlog() > 3200 or self.jobs):
                         break
                     self.translator.translate(text, target, language, revision, str(utterance))
@@ -573,7 +616,8 @@ def main():
             emit("status", message="Loading translation model…")
             translations = TranslationDispatcher(translation_path, targets, translator_factory=factory,
                                                  partial_interval=0.4 if profile == "Live" else 0.6,
-                                                 speech_backlog=lambda: inbox.queued_samples, dictation=dictation)
+                                                 speech_backlog=lambda: inbox.queued_samples, dictation=dictation,
+                                                 final_only=configuration.get("final_only"))
         except Exception as error:
             if dictation:
                 raise

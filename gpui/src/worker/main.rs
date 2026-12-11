@@ -5,6 +5,7 @@
 //! plus zero-copy binary PCM framing (`0x00` + u32_le length + f32_le samples).
 
 mod cohere;
+mod history_job;
 mod inbox;
 mod nemo;
 #[path = "../runtime_assets.rs"]
@@ -181,6 +182,9 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
     }
     let mut cfg: Value = serde_json::from_str(first_line.trim())
         .map_err(|e| format!("Invalid configuration JSON: {e}"))?;
+    if cfg["type"] == "translate_session" {
+        return history_job::run(&cfg, proto);
+    }
     if cfg.get("type").and_then(Value::as_str) != Some("configure") {
         return Err("Expected a configuration message.".into());
     }
@@ -492,6 +496,13 @@ fn run_worker(proto: &Arc<Protocol>) -> Result<(), String> {
             let backlog_inbox = Arc::clone(&inbox);
             TranslationDispatcher::start(
                 targets,
+                cfg["final_only"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
                 Duration::from_millis(if profile == "Live" { 400 } else { 600 }),
                 Arc::new(move || backlog_inbox.queued_samples()),
                 dictation,

@@ -607,6 +607,7 @@ pub struct TranslationDispatcher {
 impl TranslationDispatcher {
     pub fn start<F>(
         targets: Vec<String>,
+        final_only: Vec<String>,
         partial_interval: Duration,
         speech_backlog: Arc<dyn Fn() -> usize + Send + Sync>,
         dictation: bool,
@@ -704,6 +705,9 @@ impl TranslationDispatcher {
 
                 let caption_id = job.utterance.to_string();
                 for target in &targets {
+                    if !job.is_final && final_only.contains(target) {
+                        continue;
+                    }
                     // A revised source supersedes unfinished draft work on secondary lanes.
                     if !job.is_final
                         && (speech_backlog() > 3200 || !bg_state.0.lock().unwrap().jobs.is_empty())
@@ -887,7 +891,8 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let bg_seen = Arc::clone(&seen);
         let dispatcher = TranslationDispatcher::start(
-            vec!["French".into()],
+            vec!["German".into(), "French".into()],
+            vec!["German".into()],
             Duration::from_millis(50),
             Arc::new(|| 0),
             false,
@@ -911,6 +916,14 @@ mod tests {
 
         let recorded = seen.lock().unwrap();
         assert_eq!(recorded.last().unwrap().0, "hello world");
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|(_, lang, _)| lang == "German")
+                .map(|(_, _, r)| *r)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
     }
 
     #[test]
@@ -921,6 +934,7 @@ mod tests {
         let bg_backlog = Arc::clone(&backlog);
         let dispatcher = TranslationDispatcher::start(
             vec!["French".into()],
+            vec![],
             Duration::from_millis(10),
             Arc::new(move || bg_backlog.load(Ordering::Relaxed)),
             false,

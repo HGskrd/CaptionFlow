@@ -1202,6 +1202,7 @@ impl PortableEngine {
                             .map_or("auto", |(_, code)| *code),
                         _ => "auto",
                     };
+                    cfg["final_only"] = value["final_only"].clone();
                     cfg["profile"] = value["profile"].clone();
                     cfg["source_language"] = json!(lang_code);
                     cfg["targets"] = if s.display_mode == "Original" {

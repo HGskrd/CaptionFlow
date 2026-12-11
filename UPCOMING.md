@@ -1,6 +1,6 @@
 # Upcoming experiments
 
-These are research directions. The [offline translation scorer](docs/live-sessions.md#translation-revision-experiment) implements candidate scoring for evaluation. Live revision scheduling and shared-audio decoding remain experimental proposals. They should remain behind explicit experimental settings until their latency, memory use, translation quality, and visual stability have been measured on Apple Silicon.
+These are research directions. The [offline translation scorer](docs/live-sessions.md#translation-revision-experiment) implements candidate scoring for evaluation. The [opt-in MLX revision check and standalone shared-encoder Whisper replay](docs/live-sessions.md#test-strategy) exercise limited versions of these ideas. Multi-candidate rollback and batched direct translation remain proposals. They should remain behind explicit experimental settings until their latency, memory use, translation quality, and visual stability have been measured on Apple Silicon.
 
 ## Logit-aware translation revision
 

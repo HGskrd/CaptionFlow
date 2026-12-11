@@ -5,7 +5,9 @@ These instructions cover the development branch. Published 0.4.10 packages preda
 ## Before the event
 
 1. Choose the input and spoken language, then the languages your audience needs. Offline is transcription only. Light can download speech and translation models. Verify them before travelling.
-2. In Models, choose a processing pace. Automatic follows the engine defaults. Live requests earlier Cohere drafts and a shorter translation interval on supported backends. Accurate uses completed phrases for translation. Battery saver also reduces Cohere draft frequency. These settings leave model selection unchanged. They reset when the app restarts.
+2. In Models, choose a processing pace. Automatic follows the engine defaults. Live requests earlier Cohere drafts and a shorter translation interval on supported backends. Accurate uses completed phrases for translation. Battery saver also reduces Cohere draft frequency. The pace resets on restart. Each selected language can follow the pace or translate final captions only. These language choices persist locally.
+
+   **Test and select fastest native model** runs a short French recording through installed native speech models, with downloads disabled. It compares elapsed time from worker readiness to completion and requires at least three of four reference words. Only the fastest passing model is selected. This one-pass check excludes startup costs and does not measure recognition quality in your event language. Verify the selected model with a representative recording before going live.
 3. In Style, adjust side margins and translation size. Open the audience window, move it to the projector and enter full screen there. Keep the main window on the presenter display. Preview appearance before sharing.
 4. Use **View → Pause or Resume Audience** from the presenter window to hold the displayed captions. Capture and History continue. The audience window shares the live session, including previews. Close it before displaying sensitive content.
 
@@ -22,6 +24,12 @@ The retention control cycles through indefinite, 7, 30 and 90 days for newly sta
 History search covers titles, dates, source text and translations. Press Enter to apply the search or a new name. TXT groups languages, Markdown pairs each source with its translations, and JSON retains segment IDs, revisions, timing and speaker labels when available. SRT and VTT combine languages in each cue and require audio ranges for every segment. Ranges include segmentation padding and are approximate. Choose an unused filename.
 
 If the process exits unexpectedly, the next launch replays the locked journal after the previous writer releases it. Final source revisions, matching finished translations and speaker events are checkpointed. Unfinished speech can be lost. Audio is not stored for replay. If an error reports that saving failed, copy the text before closing. History is local plaintext under the edition’s data directory.
+
+## Correct and retranslate a saved session
+
+Choose **Edit source** in History. Navigate to a cue, use the arrow keys to position the cursor, and press Enter to save or Escape to cancel. A changed cue keeps its timing and speaker. Saving clears that cue’s outdated translations. Export JSON beforehand if you need the earlier wording.
+
+In Light, select target languages under Languages. While idle, choose **Retranslate** in History to replace one language throughout the session. This uses the installed Hy-MT2 GGUF model and llama-server with downloads disabled. Keep the session open until it reports success. Leaving the session cancels the job. A failed or outdated result leaves the saved file unchanged. Sessions saved without individual cues support reading and export only.
 
 ## Fill missing translations offline
 
@@ -61,4 +69,20 @@ Each worker process emits one ordered JSON-lines session. The producer assigns a
 
 See [local replay measurements](session-validation-2026-12-11.json). These are synthetic inputs on one Apple M4 Pro. The short comparison is exploratory. The three-target run preceded the final sequence checks and secondary draft cancellation change. The final protocol was replayed on native speech and MLX with two translation languages. The process-kill test writes 900 six-second utterances at accelerated speed, kills its writer and verifies every recovered cue. It does not simulate inference load.
 
-Outstanding acceptance work includes real microphones and device reconnection, real conference audio and other language directions, comparison against human translation references, screen presentation timing, resource profiling over four hours, projector and overlay checks, Windows and Linux execution, and signed release testing. Processing pace is session configuration. Hardware calibration, automatic model choice, persistent per-language scheduling, transcript editing, an in-app retranslation flow, shared-encoder inference and live logit rescoring remain open.
+## Test strategy
+
+Run the focused tests locally during development. For a candidate, run the Swift suite, worker and portable suites, Rust formatting, Clippy and locked tests, then smoke-test the packaged Mac app. The two ignored Rust integration tests require installed models. Point `CAPTIONFLOW_NATIVE_WORKER` at a built worker and run them from `gpui` with `cargo test --locked -- --ignored`.
+
+On Apple Silicon, `scripts/shared_audio_check.py --model "$WHISPER_DIRECTORY"` reuses one multilingual Whisper encoding for separate, sequential source and English decodes. It is a standalone experiment. Set `CAPTIONFLOW_EXPERIMENTAL_RESCORE=1` for the Python MLX worker to score the last 16 tokens of the previous translation under the revised prompt. For short, high-probability revisions it holds intermediate output until the new decode completes. The new completed output always wins. The threshold is exploratory.
+
+For sustained inference use the portable environment and keep reports outside the repository. The default run is four hours. Add repeated `--target` arguments for translated coverage. The summary records worker RSS including child processes, protocol continuity, backlog and final counts. RSS excludes some accelerator allocations. The fixture count check can detect a sustained stall but cannot prove every word was heard.
+
+```sh
+.venv-portable/bin/python scripts/soak_worker.py \
+  --worker dist/CaptionFlow.app/Contents/MacOS/CaptionFlowWorker \
+  --config "$LOCAL_CONFIG" --output /tmp/captionflow-soak.json
+```
+
+Dispatch Windows and Linux once on the same candidate commit with `validation_only=true`. These jobs exercise builds, packaging and platform acceptance, retain artifacts for two days, skip optional Windows signing and leave Swift testing to the local Mac. Keep the branch unchanged while they run. For infrastructure failures retry only failed jobs. For code failures reproduce locally where possible, then validate the changed candidate on affected platforms. A successful validation run does not publish a release or establish trust in a signed installer.
+
+Outstanding acceptance work includes real microphones and device reconnection, real conference audio and other language directions, comparison against human translation references, screen presentation timing, resource profiling over four hours, projector and overlay checks, Windows and Linux execution, and signed release testing.

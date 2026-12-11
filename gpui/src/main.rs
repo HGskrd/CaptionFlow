@@ -7,6 +7,7 @@ mod engine;
 mod focus;
 mod history;
 mod history_view;
+mod local_job;
 mod paths;
 mod portable_engine;
 mod runtime_assets;
@@ -129,6 +130,9 @@ fn color(v: &Value) -> Hsla {
 struct CaptionFlow {
     margin: f32,
     translation_scale: f32,
+    final_only: std::collections::BTreeSet<String>,
+    calibrating: bool,
+    calibration: Option<String>,
     profile: &'static str,
     audience: bool,
     frozen: Option<Rc<document::LiveState>>,
@@ -172,6 +176,12 @@ impl CaptionFlow {
         Self {
             margin: 0.065,
             translation_scale: 1.,
+            final_only: paths::data_directory()
+                .and_then(|d| std::fs::read(d.join("final-only.json")).ok())
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
+            calibrating: false,
+            calibration: None,
             profile: "Automatic",
             audience,
             frozen: None,
@@ -320,6 +330,7 @@ impl CaptionFlow {
     fn command(&mut self, mut value: Value, cx: &mut Context<Self>) {
         if matches!(value["type"].as_str(), Some("start" | "transcribeFile")) {
             value["profile"] = json!(self.profile);
+            value["final_only"] = json!(self.final_only);
         }
         self.engine.command(value);
         if let Some(state) = self.engine.poll() {
@@ -571,10 +582,11 @@ impl Render for CaptionFlow {
                 if let Some(v) = this
                     .history_view
                     .as_mut()
-                    .filter(|v| v.searching || v.rename.is_some())
+                    .filter(|v| v.searching || v.rename.is_some() || v.edit.is_some())
                 {
                     v.searching = false;
                     v.rename = None;
+                    v.edit = None;
                     v.query.clear();
                     v.hits = None;
                     cx.notify();
@@ -588,9 +600,14 @@ impl Render for CaptionFlow {
                 if let Some(v) = this
                     .history_view
                     .as_mut()
-                    .filter(|v| v.searching || v.rename.is_some())
+                    .filter(|v| v.searching || v.rename.is_some() || v.edit.is_some())
                 {
                     let key = &event.keystroke;
+                    if v.edit.is_some() {
+                        v.edit_key(key, cx);
+                        cx.notify();
+                        return;
+                    }
                     let buf = v.rename.as_mut().unwrap_or(&mut v.query);
                     match key.key.as_str() {
                         "enter" => v.submit_input(),

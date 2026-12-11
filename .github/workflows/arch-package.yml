@@ -2,6 +2,10 @@ name: Arch pacman package
 on:
   workflow_call:
     inputs:
+      validation_only:
+        description: Keep validation artifacts for two days and skip optional signing
+        type: boolean
+        default: false
       use_build_artifact:
         description: Use the verified archive from the calling Linux workflow
         type: boolean
@@ -113,6 +117,7 @@ jobs:
           sha256sum PKGBUILD *.pkg.tar.zst > ARCH-SHA256SUMS.txt
       - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: CaptionFlow-Arch-pacman-verified
           path: dist/arch/
           include-hidden-files: true

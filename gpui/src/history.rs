@@ -1,3 +1,5 @@
+#[path = "history_edit.rs"]
+mod edit;
 #[path = "history_export.rs"]
 mod export;
 use serde::{Deserialize, Serialize};
@@ -56,7 +58,7 @@ pub(crate) enum Event {
     End,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 pub(crate) struct Summary {
     pub id: String,
     pub source: String,
@@ -70,9 +72,11 @@ pub(crate) struct Summary {
     expires: Option<u64>,
     #[serde(default)]
     pub incomplete: bool,
+    #[serde(default)]
+    interrupted: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
 pub(crate) struct Transcript {
     pub original: String,
     #[serde(default)]
@@ -82,14 +86,14 @@ pub(crate) struct Transcript {
     pub translations: BTreeMap<String, String>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Caption {
     revision: i64,
     text: String,
     final_text: bool,
 }
 
-#[derive(Default, Serialize, Deserialize, Clone)]
+#[derive(Default, Serialize, Deserialize, Clone, PartialEq)]
 struct Utterance {
     id: String,
     audio_range: Option<[f64; 2]>,
@@ -179,18 +183,25 @@ impl Session {
             segments: self.utterances.clone(),
             ..Default::default()
         };
-        for utterance in &self.utterances {
+        transcript.rebuild();
+        transcript
+    }
+}
+impl Transcript {
+    fn rebuild(&mut self) {
+        self.original.clear();
+        self.translations.clear();
+        for utterance in &self.segments {
             if let Some(original) = &utterance.original {
-                append(&mut transcript.original, &original.text);
+                append(&mut self.original, &original.text);
             }
             for (language, caption) in &utterance.translations {
                 append(
-                    transcript.translations.entry(language.clone()).or_default(),
+                    self.translations.entry(language.clone()).or_default(),
                     &caption.text,
                 );
             }
         }
-        transcript
     }
 }
 
@@ -321,6 +332,7 @@ impl History {
             drop(file);
             return fs::remove_file(path);
         }
+        summary.interrupted = Some(true);
         summary.incomplete = true;
         summary.source = format!("Recovered · {}", summary.source);
         let lines = reader.lines();
@@ -394,6 +406,7 @@ impl History {
                         targets,
                         language,
                         incomplete: false,
+                        interrupted: Some(false),
                         expires: (self.retention_days > 0)
                             .then(|| now.as_secs() + self.retention_days * 86400),
                     },
@@ -408,6 +421,7 @@ impl History {
             }
             Event::Interrupted => {
                 if let Some(s) = &mut self.active {
+                    s.summary.interrupted = Some(true);
                     s.summary.incomplete = true;
                 }
                 self.finish();
@@ -474,16 +488,7 @@ impl History {
             }
             return;
         }
-        session.summary.incomplete |= session.utterances.iter().any(|u| {
-            u.original.as_ref().is_none_or(|c| {
-                !c.final_text
-                    || session.summary.targets.iter().any(|lang| {
-                        u.translations
-                            .get(lang)
-                            .is_none_or(|t| !t.final_text || t.revision != c.revision)
-                    })
-            })
-        });
+        session.summary.incomplete |= missing(&session.utterances, &session.summary.targets);
         let transcript = Arc::new(session.transcript());
         if session.private {
             self.latest = Some((session.summary.id, transcript));
@@ -618,6 +623,11 @@ impl History {
         if let Ok(path) = self.path(&summary) {
             let _ = fs::remove_file(path.with_extension("journal"));
         }
+        if let Some((latest, t)) = &mut self.latest
+            && latest == id
+        {
+            *t = Arc::new(transcript);
+        }
         self.entries[index] = summary.clone();
         self.version += 1;
         Ok(summary)
@@ -672,6 +682,19 @@ fn read_summary(path: &Path) -> io::Result<Summary> {
         ));
     }
     Ok(summary)
+}
+
+fn missing(cues: &[Utterance], targets: &[String]) -> bool {
+    cues.iter().any(|u| {
+        u.original.as_ref().is_none_or(|c| {
+            !c.final_text
+                || targets.iter().any(|lang| {
+                    u.translations
+                        .get(lang)
+                        .is_none_or(|t| !t.final_text || t.revision != c.revision)
+                })
+        })
+    })
 }
 
 #[cfg(test)]

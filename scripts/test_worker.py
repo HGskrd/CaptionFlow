@@ -10,6 +10,26 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'Sources/Ca
 from caption_core import cache_reuse, visible_words
 
 class CaptionsTest(unittest.TestCase):
+    def test_language_timing_keeps_all_finals(self):
+        from worker import TranslationDispatcher
+        seen = []
+        called = threading.Event()
+
+        class Translator:
+            def translate(self, text, language, *args):
+                seen.append((text, language))
+                called.set()
+
+        dispatcher = TranslationDispatcher("unused", ["German", "English"],
+                                           translator_factory=lambda _: Translator(), final_only=["German"])
+        try:
+            dispatcher.submit(0, "draft", "fr", 1, False)
+            self.assertTrue(called.wait(2))
+            dispatcher.submit(0, "final", "fr", 2, True)
+        finally:
+            dispatcher.finish()
+        self.assertEqual(seen, [("draft", "English"), ("final", "German"), ("final", "English")])
+
     def test_worker_session_envelope(self):
         from session_metrics import measure, word_error_rate
         events = [(0, dict(type="ready", session_id="a", sequence=1, elapsed_ms=0)),

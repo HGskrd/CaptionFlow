@@ -1,6 +1,11 @@
 name: Linux Arch preview
 on:
   workflow_dispatch:
+    inputs:
+      validation_only:
+        description: Keep validation artifacts for two days and skip optional signing
+        type: boolean
+        default: false
   push:
     branches: [codex/linux-release]
     paths:
@@ -109,6 +114,7 @@ jobs:
           key: arch-gpui-${{ hashFiles('gpui/Cargo.lock') }}
       - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: CaptionFlow-Linux-verified
           path: |
             dist/CaptionFlow-Linux-x86_64.tar.gz
@@ -122,6 +128,7 @@ jobs:
       actions: read
     with:
       use_build_artifact: true
+      validation_only: ${{ inputs.validation_only || false }}
   appimage:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -187,6 +194,7 @@ jobs:
             captionflow-appimage-offline-smoke bash /check.sh /app/offline.AppImage offline /check-transcription.py /speech.wav
       - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: ${{ inputs.validation_only && 2 || 0 }}
           name: CaptionFlow-Linux-AppImage-verified
           path: |
             dist/CaptionFlow-Linux-x86_64.AppImage

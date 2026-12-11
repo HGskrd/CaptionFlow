@@ -756,7 +756,7 @@ impl CaptionFlow {
                 .flex()
                 .gap_1()
                 .children(values.into_iter().map(|value| {
-                    let label = format!("{}%", value * 100.);
+                    let label = format!("{}%", (value * 1000_f32).round() / 10.);
                     Self::button(
                         SharedString::from(format!("{key}-{label}")),
                         label,
@@ -779,6 +779,99 @@ impl CaptionFlow {
             Self::button("audience", "Open audience window", false, false, p)
                 .on_click(cx.listener(|this, _, _, cx| this.open_audience(cx))),
         )
+    }
+
+    fn schedules(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let mut row = div().flex().flex_wrap().gap_1();
+        for (i, lang) in self.state["preferences"]["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .enumerate()
+        {
+            let lang = lang.to_owned();
+            let final_only = self.final_only.contains(&lang);
+            let mode = if final_only {
+                "Final only"
+            } else {
+                "Follow pace"
+            };
+            row = row.child(
+                Self::button(
+                    ("schedule", i),
+                    format!("{lang} · {mode}"),
+                    final_only,
+                    self.flag("active"),
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.flag("active") {
+                        return;
+                    }
+                    if !this.final_only.remove(&lang) {
+                        this.final_only.insert(lang.clone());
+                    }
+                    let save = || -> std::io::Result<()> {
+                        let dir = crate::paths::data_directory()
+                            .ok_or_else(|| std::io::Error::other("Missing data directory"))?;
+                        std::fs::create_dir_all(&dir)?;
+                        std::fs::write(
+                            dir.join("final-only.json"),
+                            serde_json::to_vec(&this.final_only)?,
+                        )
+                    };
+                    if save().is_err() {
+                        this.calibration = Some(
+                            "Translation timing applies until restart. Could not save preferences."
+                                .into(),
+                        );
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        row
+    }
+
+    fn calibrate(&mut self, cx: &mut Context<Self>) {
+        if self.calibrating || self.flag("active") || self.flag("installing") {
+            return;
+        }
+        self.calibrating = true;
+        self.calibration = Some("Testing installed models on a French speech sample…".into());
+        let backend = crate::local_job::backend(&self.state);
+        let prefs = self.state["preferences"].clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::local_job::calibrate(backend) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.calibrating = false;
+                this.calibration = Some(match result {
+                    Ok((model, scores))
+                        if !this.flag("active")
+                            && !this.flag("installing")
+                            && this.state["preferences"] == prefs =>
+                    {
+                        let key = if cfg!(target_os = "macos") {
+                            "whisperModel"
+                        } else {
+                            "speech"
+                        };
+                        this.command(json!({"type":"set","key":key,"value":model}), cx);
+                        format!("Selected fastest · {scores}")
+                    }
+                    Ok((_, scores)) => format!("Settings changed. Selection unchanged. {scores}"),
+                    Err(e) => e.to_string(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn pace_settings(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -807,8 +900,26 @@ impl CaptionFlow {
             .flex_col()
             .gap_2()
             .child("Processing pace")
+            .child(self.schedules(p, cx))
             .child(div().flex().flex_wrap().gap_1().children(buttons))
             .child(div().text_size(px(11.)).text_color(p.muted).child(help))
+            .when(!self.offline_only && !self.flag("offlineOnly"), |el| {
+                el.child(
+                    Self::button(
+                        "calibrate",
+                        "Test and select fastest native model",
+                        false,
+                        self.calibrating || self.flag("active") || self.flag("installing"),
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.calibrate(cx))),
+                )
+                .child(div().text_size(px(11.)).text_color(p.muted).child(
+                    self.calibration.clone().unwrap_or_else(|| {
+                        "Uses installed models and a short French recording. No downloads.".into()
+                    }),
+                ))
+            })
     }
 
     pub(super) fn inspector(&self, p: Palette, cx: &mut Context<Self>) -> Div {

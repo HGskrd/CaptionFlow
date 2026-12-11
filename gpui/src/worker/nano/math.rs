@@ -1,12 +1,81 @@
 use std::{sync::OnceLock, thread};
 
-const TILE: usize = 16;
+pub(super) const TILE: usize = 16;
+
+// A group holds one original GGUF scale and offset per output channel.
+// Transposing the integer codes lets adjacent SIMD lanes compute different outputs.
+#[derive(Clone)]
+pub(super) struct Group<const K: usize> {
+    pub scale: [f32; TILE],
+    pub offset: [f32; TILE],
+    pub codes: [[i8; TILE]; K],
+}
+impl<const K: usize> Group<K> {
+    pub fn zero() -> Self {
+        Self {
+            scale: [0.; TILE],
+            offset: [0.; TILE],
+            codes: [[0; TILE]; K],
+        }
+    }
+}
+pub(super) enum Panels {
+    Float(Vec<f32>),
+    Quant16(Vec<Group<16>>),
+    Quant32(Vec<Group<32>>),
+}
 pub struct Linear {
     pub input: usize,
     pub output: usize,
-    panels: Vec<f32>,
+    pub(super) panels: Panels,
 }
+fn expand<const K: usize>(groups: &[Group<K>], destination: &mut [f32]) {
+    for (group, dst) in groups.iter().zip(destination.chunks_exact_mut(K * TILE)) {
+        for (codes, row) in group.codes.iter().zip(dst.chunks_exact_mut(TILE)) {
+            for j in 0..TILE {
+                row[j] = group.scale[j] * f32::from(codes[j]) + group.offset[j];
+            }
+        }
+    }
+}
+// A decoder step has one input row. Accumulate its quantized dot products in
+// registers, applying the group's affine transform once per output channel.
+fn decode_row<const K: usize>(groups: &[Group<K>], x: &[f32], mut sum: [f32; TILE]) -> [f32; TILE] {
+    for (group, inputs) in groups.iter().zip(x.chunks_exact(K)) {
+        let mut dot = [0.; TILE];
+        let mut total = 0.;
+        for (&v, codes) in inputs.iter().zip(&group.codes) {
+            total += v;
+            for j in 0..TILE {
+                dot[j] += v * f32::from(codes[j]);
+            }
+        }
+        for j in 0..TILE {
+            sum[j] += group.scale[j] * dot[j] + group.offset[j] * total;
+        }
+    }
+    sum
+}
+
 impl Linear {
+    fn panel<'a>(&'a self, index: usize, scratch: &'a mut Vec<f32>) -> &'a [f32] {
+        let n = self.input * TILE;
+        match &self.panels {
+            Panels::Float(p) => &p[index * n..][..n],
+            Panels::Quant16(groups) => {
+                scratch.resize(n, 0.);
+                let len = self.input / 16;
+                expand(&groups[index * len..][..len], scratch);
+                scratch
+            }
+            Panels::Quant32(groups) => {
+                scratch.resize(n, 0.);
+                let len = self.input / 32;
+                expand(&groups[index * len..][..len], scratch);
+                scratch
+            }
+        }
+    }
     pub fn from_rows(rows: &[f32], input: usize, output: usize) -> Self {
         assert_eq!(output % TILE, 0);
         let mut panels = vec![0.0; rows.len()];
@@ -21,13 +90,14 @@ impl Linear {
         Self {
             input,
             output,
-            panels,
+            panels: Panels::Float(panels),
         }
     }
     pub fn embedding(&self, id: usize) -> Vec<f32> {
-        let start = (id / TILE) * self.input * TILE + id % TILE;
-        (0..self.input)
-            .map(|k| self.panels[start + k * TILE])
+        let mut scratch = Vec::new();
+        self.panel(id / TILE, &mut scratch)
+            .chunks_exact(TILE)
+            .map(|row| row[id % TILE])
             .collect()
     }
     pub fn apply(&self, x: &[f32], bias: Option<&[f32]>) -> Vec<f32> {
@@ -45,13 +115,29 @@ impl Linear {
             .min((frames * self.output * self.input).div_ceil(2_000_000))
             .min(panels);
         let work = |first: usize, slice: &mut [f32]| {
+            let mut scratch = Vec::new();
             for (p, chunk) in slice.chunks_exact_mut(frames * TILE).enumerate() {
                 let panel = p + first;
-                let weights = &self.panels[panel * self.input * TILE..][..self.input * TILE];
                 let mut init = [0.; TILE];
                 if let Some(b) = bias {
                     init.copy_from_slice(&b[panel * TILE..][..TILE]);
                 }
+                if frames == 1 {
+                    match &self.panels {
+                        Panels::Quant16(groups) => {
+                            let n = self.input / 16;
+                            chunk.copy_from_slice(&decode_row(&groups[panel * n..][..n], x, init));
+                            continue;
+                        }
+                        Panels::Quant32(groups) => {
+                            let n = self.input / 32;
+                            chunk.copy_from_slice(&decode_row(&groups[panel * n..][..n], x, init));
+                            continue;
+                        }
+                        Panels::Float(_) => {}
+                    }
+                }
+                let weights = self.panel(panel, &mut scratch);
                 let mut f = 0;
                 while f + 4 <= frames {
                     let acc = product::<4>(weights, &x[f * self.input..], self.input, init);

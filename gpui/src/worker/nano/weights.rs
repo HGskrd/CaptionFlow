@@ -1,5 +1,5 @@
 //! Reader for the single checksummed Nano Q4_K_M checkpoint used by the installer.
-use super::math::Linear;
+use super::math::{Group, Linear, Panels, TILE};
 use std::{collections::HashMap, io::Cursor};
 
 type Bytes<'a> = Cursor<&'a [u8]>;
@@ -98,13 +98,23 @@ impl Weights {
             if name.starts_with("ts.") {
                 continue;
             }
-            let count = dims.iter().product();
+            let count: usize = dims.iter().product();
             let raw = data.get(base + offset..).ok_or("Invalid GGUF offset")?;
-            let values = unpack(raw, kind, count)?;
+            let output = *dims.last().ok_or("Missing matrix dimensions")?;
+            if kind != 0 {
+                w.dense
+                    .insert(name, quantized(raw, kind, count / output, output)?);
+                continue;
+            }
+            let values: Vec<_> = raw
+                .get(..count * 4)
+                .ok_or("Truncated float weights")?
+                .chunks_exact(4)
+                .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                .collect();
             let pointwise =
                 name == "enc.pre_encode.conv.3.weight" || name == "enc.pre_encode.conv.6.weight";
-            if kind != 0 || pointwise {
-                let output = *dims.last().ok_or("Missing matrix dimensions")?;
+            if pointwise {
                 w.dense
                     .insert(name, Linear::from_rows(&values, count / output, output));
             } else {
@@ -125,63 +135,92 @@ fn half(b: &[u8]) -> f32 {
         sign * (1.0 + mant / 1024.0) * f32::from_bits(((exp as u32) + 112) << 23)
     }
 }
-// GGUF groups adjacent values in 32-element subblocks (16 for Q6_K).
-fn unpack(raw: &[u8], kind: u32, count: usize) -> Result<Vec<f32>, String> {
-    let (size, lanes) = match kind {
-        0 => (4, 1),
-        8 => (34, 32),
-        12 => (144, 256),
-        13 => (176, 256),
-        14 => (210, 256),
-        _ => return Err(format!("Unsupported weight type {kind}")),
-    };
-    let raw = raw.get(..count / lanes * size).ok_or("Truncated weights")?;
-    let mut vals = Vec::with_capacity(count);
-    for b in raw.chunks_exact(size) {
-        if kind == 0 {
-            vals.push(f32::from_le_bytes(b.try_into().unwrap()));
-            continue;
-        }
-        if kind == 8 {
-            let d = half(b);
-            vals.extend(b[2..].iter().map(|&x| d * (x as i8 as f32)));
-            continue;
-        }
-        if kind == 14 {
-            let d = half(&b[208..]);
-            for i in 0..256 {
-                let half_block = i / 128;
-                let quarter = i % 128 / 32;
-                let lane = i % 32;
-                let lo =
-                    (b[half_block * 64 + (quarter % 2) * 32 + lane] >> (4 * (quarter / 2))) & 15;
-                let hi = (b[128 + half_block * 32 + lane] >> (2 * quarter)) & 3;
-                let q = (lo + 16 * hi) as i32 - 32;
-                vals.push(d * (b[192 + i / 16] as i8 as f32) * q as f32);
-            }
-            continue;
-        }
-        let d = half(b);
-        let m = half(&b[2..]);
-        let s = &b[4..16];
-        let qs = if kind == 12 { &b[16..] } else { &b[48..] };
-        for group in 0..8 {
-            let (scale, min) = if group < 4 {
-                (s[group] & 63, s[group + 4] & 63)
-            } else {
-                (
-                    (s[group + 4] & 15) | ((s[group - 4] >> 6) << 4),
-                    (s[group + 4] >> 4) | ((s[group] >> 6) << 4),
-                )
-            };
-            for lane in 0..32 {
-                let mut q = (qs[(group / 2) * 32 + lane] >> (4 * (group % 2))) & 15;
-                if kind == 13 {
-                    q |= ((b[16 + lane] >> group) & 1) << 4;
-                }
-                vals.push(d * scale as f32 * q as f32 - m * min as f32);
+// Pack the GGUF codes directly. No model-sized array of floats is allocated.
+fn pack<const K: usize>(
+    raw: &[u8],
+    input: usize,
+    output: usize,
+    block_size: usize,
+    block_width: usize,
+    fill: impl Fn(&[u8], usize, usize, &mut Group<K>),
+) -> Result<Vec<Group<K>>, String> {
+    let rows = raw
+        .get(..input / block_width * block_size * output)
+        .ok_or("Truncated quantized weights")?;
+    let groups_per_row = input / K;
+    let mut groups = vec![Group::zero(); groups_per_row * output / TILE];
+    for (r, row) in rows
+        .chunks_exact(input / block_width * block_size)
+        .enumerate()
+    {
+        let panel = (r / TILE) * groups_per_row;
+        for (block, bytes) in row.chunks_exact(block_size).enumerate() {
+            for g in 0..block_width / K {
+                fill(
+                    bytes,
+                    g,
+                    r % TILE,
+                    &mut groups[panel + block * (block_width / K) + g],
+                );
             }
         }
     }
-    Ok(vals)
+    Ok(groups)
+}
+fn quantized(raw: &[u8], kind: u32, input: usize, output: usize) -> Result<Linear, String> {
+    let panels = match kind {
+        8 => Panels::Quant32(pack(raw, input, output, 34, 32, |b, _, ch, tile| {
+            tile.scale[ch] = half(b);
+            for (row, &v) in tile.codes.iter_mut().zip(&b[2..]) {
+                row[ch] = v as i8;
+            }
+        })?),
+        12 | 13 => Panels::Quant32(pack(
+            raw,
+            input,
+            output,
+            if kind == 12 { 144 } else { 176 },
+            256,
+            |b, g, ch, tile| {
+                let s = &b[4..16];
+                let (scale, min) = if g < 4 {
+                    (s[g] & 63, s[g + 4] & 63)
+                } else {
+                    (
+                        (s[g + 4] & 15) | ((s[g - 4] >> 6) << 4),
+                        (s[g + 4] >> 4) | ((s[g] >> 6) << 4),
+                    )
+                };
+                tile.scale[ch] = half(b) * scale as f32;
+                tile.offset[ch] = -half(&b[2..]) * min as f32;
+                let qs = if kind == 12 { &b[16..] } else { &b[48..] };
+                for (i, row) in tile.codes.iter_mut().enumerate() {
+                    let mut q = (qs[(g / 2) * 32 + i] >> (4 * (g % 2))) & 15;
+                    if kind == 13 {
+                        q |= ((b[16 + i] >> g) & 1) << 4;
+                    }
+                    row[ch] = q as i8;
+                }
+            },
+        )?),
+        14 => Panels::Quant16(pack(raw, input, output, 210, 256, |b, g, ch, tile| {
+            tile.scale[ch] = half(&b[208..]) * (b[192 + g] as i8 as f32);
+            for (i, row) in tile.codes.iter_mut().enumerate() {
+                let k = g * 16 + i;
+                let half_block = k / 128;
+                let quarter = k % 128 / 32;
+                let lane = k % 32;
+                let lo =
+                    (b[half_block * 64 + (quarter % 2) * 32 + lane] >> (4 * (quarter / 2))) & 15;
+                let hi = (b[128 + half_block * 32 + lane] >> (2 * quarter)) & 3;
+                row[ch] = (lo + 16 * hi) as i8 - 32;
+            }
+        })?),
+        _ => return Err(format!("Unsupported weight type {kind}")),
+    };
+    Ok(Linear {
+        input,
+        output,
+        panels,
+    })
 }

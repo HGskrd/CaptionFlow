@@ -10,19 +10,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "Sources/CaptionFlow/Resources/worker"
 sys.path.insert(0, str(WORKER))
-from runtime_assets import download
+from runtime_assets import CATALOG, download
 
-# These are the same pins used by the native worker when verifying its model.
-MODEL = "cohere-transcribe-2.0-nano-Q4_K_M.gguf"
-MODEL_REVISION = "e964315c3683c5c767418452ccce0819f455ac11"
-MODEL_DIGEST = "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81"
-VERSION = "0.6.0"
-RUNTIMES = {
-    "windows-x86_64-cpu-vulkan": ("transcribe.dll", "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f"),
-    "linux-x86_64-cpu-vulkan": ("libtranscribe.so", "6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d"),
-    "macos-arm64-metal": ("libtranscribe.dylib", "fd0449374270bf29e38669dbb503d9ab646b0ee6f04a6fff208f2e76c41bde2a"),
-    "macos-x86_64-cpu": ("libtranscribe.dylib", "0b5382a82b973c6d2bed58a6fb309af0eb863fc3296a220d5f548dc2c7c3967f"),
-}
+NANO = CATALOG["models"]["cohere-nano"]
+MODEL = NANO["file"]
+MODEL_REVISION = NANO["revision"]
+MODEL_DIGEST = NANO["sha256"]
+VERSION = CATALOG["cohere_version"]
+RUNTIMES = CATALOG["cohere_runtimes"]
 
 
 def stage(data, platform, cache):
@@ -33,7 +28,7 @@ def stage(data, platform, cache):
         cache / archive_name, digest,
     )
     model = download(
-        f"https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/{MODEL_REVISION}/{MODEL}",
+        f"https://huggingface.co/{NANO['repo']}/resolve/{MODEL_REVISION}/{MODEL}",
         cache / MODEL, MODEL_DIGEST,
     )
     license_path = download(

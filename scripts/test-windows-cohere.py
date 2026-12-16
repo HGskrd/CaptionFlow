@@ -13,6 +13,8 @@ import tempfile
 import time
 import wave
 
+from release_matrix import digest, verify_tree, windows_offline_provider
+
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = "CaptionFlow Cohere Offline"
 
@@ -162,12 +164,14 @@ def verify_worker(worker, configuration):
     if result.returncode:
         raise RuntimeError(f"Transcription fixture failed: {result.stdout!r} {result.stderr!r}")
     events = [json.loads(line) for line in result.stdout.splitlines()]
-    assert any(event.get("engine") == "cohere_nano" and event.get("backend") == "cpu" for event in events), events
+    provider = windows_offline_provider(next(e for e in events if e["type"] == "ready"))
+    assert provider == "transcribe.cpp", provider
+    assert events[-1]["type"] == "session_completed"
     assert not any(event["type"] in {"translation", "error"} for event in events), events
     assert any(event["type"] == "source" and not event["final"] for event in events), events
     text = " ".join(event["text"] for event in events if event["type"] == "source" and event["final"])
     assert "le train part" in text.lower() and "leurs billets" in text.lower(), text
-    return text
+    return text, provider
 
 
 def main():
@@ -178,6 +182,7 @@ def main():
     install = Path(os.environ["LOCALAPPDATA"]) / "Programs" / PRODUCT
     data = Path(os.environ["LOCALAPPDATA"]) / PRODUCT
     subprocess.run([args.installer.resolve(), "/S"], check=True, timeout=240)
+    verify_tree(install, args.installer.name)
     models = list(install.rglob("*.gguf"))
     assert [model.name for model in models] == ["cohere-transcribe-2.0-nano-Q4_K_M.gguf"], models
     assert not list(install.rglob("llama*.dll")) and not (install / "python").exists()
@@ -218,12 +223,14 @@ def main():
             smoke = json.loads(evidence.read_bytes())
             assert smoke["offline_only"] and smoke["speech"] == "cohere-nano", smoke
             assert smoke["target_count"] == 0 and smoke["preview"] and smoke["shutdown_received"], smoke
-        text = verify_worker(install / "CaptionFlowWorker.exe", configuration)
+        text, provider = verify_worker(install / "CaptionFlowWorker.exe", configuration)
         with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)
             capture = verify_native_audio(install, scratch)
             live = verify_listening_ui(app, data, scratch)
         args.evidence.write_text(json.dumps({
+            "source": os.environ.get("GITHUB_SHA"), "installer_sha256": digest(args.installer),
+            "provider": provider, "worker_sha256": digest(install / "CaptionFlowWorker.exe"),
             "installed": True, "outbound_blocked": True, "smoke": smoke,
             "transcript": text, "native_audio_initialization": capture,
             "live_transcript": live, "window_buttons": True,

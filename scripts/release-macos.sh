@@ -7,7 +7,7 @@ ART="$PWD/.build/macos-art"
 mkdir -p "$RELEASE_DIR"
 "$PACKAGING_PYTHON" scripts/macos-art.py "$ART"
 for ARCH in arm64 x86_64; do
-    RUNTIME="$PWD/.build/bundled-python/$ARCH"
+    RUNTIME="${RUNTIME_ROOT:-$PWD/.build/bundled-python}/$ARCH"
     "$PACKAGING_PYTHON" scripts/bundle-python.py --arch "$ARCH" --output "$RUNTIME"
     "$PACKAGING_PYTHON" scripts/sign-app.py --runtime-only "$RUNTIME"
     ARCH="$ARCH" BUNDLED_PYTHON="$RUNTIME" APP_ICON="$ART/CaptionFlow.icns" OUTPUT_DIR="$RELEASE_DIR/$ARCH" ./scripts/build-app.sh

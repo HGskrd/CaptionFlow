@@ -49,7 +49,7 @@ class CaptionDocument:
         words = re.findall(r"\S+\s*", text)
         if not words: return
         entry = next((item for item in self.entries if item["id"] == caption_id), None)
-        if entry and revision < entry["revision"]: return
+        if entry and (revision < entry["revision"] or (revision == entry["revision"] and entry["final"] and not final)): return
         if hold_revisions and entry and revision > entry["revision"] and not final: return
         old = entry["tokens"] if entry else []
         prefix = 0
@@ -77,7 +77,7 @@ class CaptionDocument:
         if tokens != old: self.last_change = now; self.cleared = False
         if entry is None:
             entry = {"id": caption_id}; self.entries.append(entry)
-        entry.update(revision=revision, tokens=tokens)
+        entry.update(revision=revision, tokens=tokens, final=final)
         if not hold_revisions or caption_id != self.phrase_caption or revision == self.phrase_revision or final:
             boundaries = [index+1 for index, word in enumerate(words) if word.rstrip()[-1] in ".!?;:。！？؟"]
             count = len(words) if final else boundaries[-1] if boundaries else len(words)//8*8

@@ -13,18 +13,8 @@ import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 REPO='HGskrd/CaptionFlow'
-RELEASE_ASSETS = (
-    'CaptionFlow-Setup-Light-x64.exe',
-    'CaptionFlow-Setup-Cohere-Offline-x64.exe',
-    'CaptionFlow-macOS-arm64.dmg',
-    'CaptionFlow-macOS-arm64-Offline.dmg',
-    'CaptionFlow-macOS-x86_64.dmg',
-    'CaptionFlow-macOS-x86_64-Offline.dmg',
-    'CaptionFlow-Linux-x86_64.AppImage',
-    'CaptionFlow-Linux-x86_64-Offline.AppImage',
-    'CaptionFlow-Linux-x86_64.tar.gz',
-    'PKGBUILD',
-)
+from release_matrix import PACKAGES, inventory
+RELEASE_ASSETS = tuple(PACKAGES)
 
 
 def asset_names(names, version):
@@ -53,6 +43,8 @@ def validate(directory, notes, version):
     recipe = (directory / 'PKGBUILD').read_text().splitlines()
     if f'pkgver={version}' not in recipe or f"sha256sums=('{archive_digest}')" not in recipe:
         raise ValueError('PKGBUILD must pin the matching release version and portable archive checksum')
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    (directory / "inventory.json").write_text(json.dumps(inventory(digests, source), indent=2) + "\n")
     checksums = directory / 'SHA256SUMS.txt'
     checksums.write_text(''.join(f'{digest}  {name}\n' for name, digest in digests.items()))
     return assets + [checksums]

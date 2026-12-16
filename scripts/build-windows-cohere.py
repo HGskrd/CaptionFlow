@@ -16,8 +16,9 @@ sys.path.insert(0, str(WORKER))
 from runtime_assets import NEMO_HASHES, NEMO_VERSION, download
 from offline_assets import stage as stage_offline_assets
 
-PLATFORM = "windows-x86_64-cpu-vulkan"
+from release_matrix import PACKAGES, verify_tree
 INSTALLER = "CaptionFlow-Setup-Cohere-Offline-x64.exe"
+PLATFORM = PACKAGES[INSTALLER].runtime
 
 
 def stage(payload, binaries, cache):
@@ -34,6 +35,8 @@ def stage(payload, binaries, cache):
         check=True,
     )
     stage_offline_assets(payload / "portable/data", PLATFORM, cache)
+
+    verify_tree(payload, INSTALLER)
 
     # Use the same redistributable DLLs as the standard Windows bundle.
     # Only the Microsoft DLLs are copied from this build-time source.

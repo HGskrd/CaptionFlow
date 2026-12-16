@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-XCODE_DEVELOPER="${XCODE_DEVELOPER:-/Applications/Xcode.app/Contents/Developer}"
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
-export SWIFT_EXEC="${SWIFT_EXEC:-$XCODE_DEVELOPER/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc}"
-FRAMEWORKS="$XCODE_DEVELOPER/Platforms/MacOSX.platform/Developer/Library/Frameworks"
-LIBRARIES="$XCODE_DEVELOPER/Platforms/MacOSX.platform/Developer/usr/lib"
-SWIFT="$DEVELOPER_DIR/usr/bin/swift"
-cd "$ROOT_DIR"
-"$SWIFT" build --build-tests --disable-sandbox \
-  -Xswiftc -I -Xswiftc "$LIBRARIES" -Xswiftc -F -Xswiftc "$FRAMEWORKS" \
-  -Xlinker -L -Xlinker "$LIBRARIES" \
-  -Xlinker -rpath -Xlinker "$FRAMEWORKS" -Xlinker -rpath -Xlinker "$LIBRARIES"
-BIN_DIR="$("$SWIFT" build --show-bin-path)"
-exec "$XCODE_DEVELOPER/Platforms/MacOSX.platform/Developer/Library/Xcode/Agents/xctest" "$BIN_DIR/CaptionFlowPackageTests.xctest"
+cd "$(dirname "$0")/.."
+export DEVELOPER_DIR="${XCODE_DEVELOPER:-/Applications/Xcode.app/Contents/Developer}"
+SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+export SDKROOT
+unset SWIFT_EXEC
+scratch="${SWIFT_TEST_BUILD_DIR:-$PWD/.build/native-tests}"
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+xcrun swift build --build-tests --disable-sandbox --scratch-path "$scratch"
+bundles=("$scratch"/debug/CaptionFlow*.xctest)
+if [[ ${#bundles[@]} != 1 || ! -d "${bundles[0]}" ]]; then
+    echo "Expected exactly one CaptionFlow test bundle in $scratch/debug" >&2
+    exit 1
+fi
+xcrun xctest "${bundles[0]}" 2>&1 | tee "$log"
+grep -Eq 'Executed [1-9][0-9]* tests?,' "$log" || { echo "No XCTest cases ran" >&2; exit 1; }

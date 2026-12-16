@@ -57,12 +57,12 @@ jobs:
         working-directory: gpui
         run: |
           rustup toolchain install 1.98.0 --profile minimal
-          rustup run 1.98.0 cargo test --locked
+          python ../scripts/build-audio.py
+          CAPTIONFLOW_AUDIO_LIB="$PWD/../portable/caption_audio.so" rustup run 1.98.0 cargo test --locked
           rustup run 1.98.0 cargo build --release --locked
       - name: Check Linux engine and audio pipeline
         run: |
           uv sync --locked
-          uv run --locked python scripts/build-audio.py
           for suite in test_linux test_gpui_engine test_audio_pipeline; do
             uv run --locked python -m unittest discover -s tests_portable -p "$suite.py"
           done

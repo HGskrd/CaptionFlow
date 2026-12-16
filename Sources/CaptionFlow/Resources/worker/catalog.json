@@ -1,0 +1,111 @@
+{
+  "models": {
+    "nemotron": {
+      "repo": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+      "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
+      "file": "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+      "sha256": "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1"
+    },
+    "hy-mt2": {
+      "repo": "tencent/Hy-MT2-1.8B-GGUF",
+      "revision": "a0c709d9fac510f2c807aa3af52872340dc37a4a",
+      "file": "Hy-MT2-1.8B-Q4_K_M.gguf",
+      "sha256": "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699"
+    },
+    "cohere-nano": {
+      "repo": "handy-computer/cohere-transcribe-2.0-nano-gguf",
+      "revision": "e964315c3683c5c767418452ccce0819f455ac11",
+      "file": "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+      "sha256": "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+      "alias": "CohereLabs/cohere-transcribe-2.0-nano",
+      "license": "Apache-2.0"
+    },
+    "cohere-full": {
+      "repo": "handy-computer/cohere-transcribe-2.0-gguf",
+      "revision": "c5ee570b152bafdede71a08da15a10526d889209",
+      "file": "cohere-transcribe-2.0-Q4_K_M.gguf",
+      "sha256": "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+      "alias": "CohereLabs/cohere-transcribe-2.0",
+      "license": "Apache-2.0"
+    },
+    "diarization": {
+      "repo": "nvidia/Nemotron-3-Diarization",
+      "revision": "f667ed73aee57d40cc39428eb768b4fd87a0a29e",
+      "file": "Nemotron-3-Diarization.q8_0.gguf",
+      "sha256": "08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1"
+    }
+  },
+  "nemo_version": "0.3.0",
+  "llama_tag": "b12110",
+  "nemo_hashes": {
+    "macos-aarch64-metal": "2b972ed8b5dba07492212acf8cb75cbf34ecb141198ffa1997febe84b7c4d9ed",
+    "macos-aarch64-cpu": "2c3a7a719b778daeb14f147e011891f16e4b2ac62388d8b8d8b365cc2eebdf15",
+    "macos-x86_64-cpu": "97e98aa5eb82dffa4f513f26336b5301d792c9fb43f720ac8f9520a0e92ffe3f",
+    "windows-x86_64-cpu": "4ed9740e361e4653f56c3dce7d1e81883a1c8b831c1bd7d01567fff1130b5b05",
+    "windows-x86_64-vulkan": "72b3b8b41bfe2be0320eff4e9d310594e4f99deefcde4a157799a039656963ce",
+    "linux-x86_64-cpu": "255f12b722ab15b2a38a51cf125d56e3fa97058b528f7e895b39d6a473deb06e",
+    "linux-x86_64-vulkan": "2a8b2ca4610b6ea5d659ba10794526f6e5a77fb1623d52c35272a9fd1f74abac"
+  },
+  "llama_assets": {
+    "linux-x86_64-cpu": [
+      "ubuntu-x64.tar.gz",
+      "368227edcc229be5f9bed16a2223d79b5e41d0ac2e19bcf5825e82291c060e55"
+    ],
+    "linux-x86_64-vulkan": [
+      "ubuntu-vulkan-x64.tar.gz",
+      "a5d741940956ec62e8783aee7e5a4c7c761af867d6f027c3277a51e1a3ac59b0"
+    ],
+    "macos-x86_64-cpu": [
+      "macos-x64.tar.gz",
+      "c8094268b6bf62f4998f0e45656fd9f5e2d4afb6b1cd0044d761db64be1dd47d"
+    ],
+    "macos-aarch64": [
+      "macos-arm64.tar.gz",
+      "4f5b8de12e0b9516658ca6a5764c6ffb3d7c659c3dd538556b1413c7b4050662"
+    ],
+    "windows-x86_64-cpu": [
+      "win-cpu-x64.zip",
+      "98901e327c252875accaf2d1bf364e10e868843b0b63468baad1aa945cdc5da2"
+    ],
+    "windows-x86_64-vulkan": [
+      "win-vulkan-x64.zip",
+      "9732a5e48887ca54d0bfe4af4324dc85fd56cd8cda19b52df3542fa6ebe6874f"
+    ]
+  },
+  "cohere_version": "0.6.0",
+  "cohere_runtimes": {
+    "windows-x86_64-cpu-vulkan": [
+      "transcribe.dll",
+      "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f"
+    ],
+    "linux-x86_64-cpu-vulkan": [
+      "libtranscribe.so",
+      "6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d"
+    ],
+    "macos-arm64-metal": [
+      "libtranscribe.dylib",
+      "fd0449374270bf29e38669dbb503d9ab646b0ee6f04a6fff208f2e76c41bde2a"
+    ],
+    "macos-x86_64-cpu": [
+      "libtranscribe.dylib",
+      "0b5382a82b973c6d2bed58a6fb309af0eb863fc3296a220d5f548dc2c7c3967f"
+    ]
+  },
+  "cohere_languages": {
+    "Arabic": "ar",
+    "Chinese": "zh",
+    "Dutch": "nl",
+    "German": "de",
+    "Greek": "el",
+    "Italian": "it",
+    "Japanese": "ja",
+    "Korean": "ko",
+    "Polish": "pl",
+    "Portuguese": "pt",
+    "Spanish": "es",
+    "Vietnamese": "vi",
+    "English": "en",
+    "French": "fr"
+  },
+  "notices": "MODEL-NOTICES.txt"
+}

@@ -18,6 +18,8 @@ name = "CaptionFlowAudio"
 path = "src/audio/main.rs"
 
 [dependencies]
+getrandom = "0.3"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 env_logger = "0.11"
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
 libloading = "0.8"
@@ -42,6 +44,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[build-dependencies]
+serde_json = "1"
 
 [profile.dev]
 debug = 0

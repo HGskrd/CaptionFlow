@@ -105,135 +105,6 @@ fn option_label(options: &[Value], value: &Value) -> String {
 impl CaptionFlow {
     /// Open or close the menu `key`. A click on the trigger that just closed the
     /// menu via mouse-down-outside must not reopen it.
-    pub(super) fn toggle_picker(&mut self, key: &str, disabled: bool, cx: &mut Context<Self>) {
-        if disabled {
-            return;
-        }
-        if let Some((closed, at)) = &self.picker_closed
-            && closed == key
-            && at.elapsed() < Duration::from_millis(250)
-        {
-            self.picker_closed = None;
-            return;
-        }
-        self.picker = if self.picker.as_deref() == Some(key) {
-            None
-        } else {
-            Some(key.to_owned())
-        };
-        cx.notify();
-    }
-
-    /// The floating menu surface. Clicking anywhere outside closes it.
-    pub(super) fn menu_panel(
-        &self,
-        key: &str,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let key = key.to_owned();
-        div()
-            .id(SharedString::from(format!("menu-{key}")))
-            .occlude()
-            .min_w(px(200.))
-            .max_h(px(360.))
-            .overflow_y_scroll()
-            .p(px(5.))
-            .rounded(px(10.))
-            .bg(p.menu)
-            .border_1()
-            .border_color(p.menu_line)
-            .shadow_lg()
-            .text_size(px(13.))
-            .text_color(p.text)
-            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-                if this.picker.as_deref() == Some(key.as_str()) {
-                    this.picker = None;
-                    this.picker_closed = Some((key.clone(), Instant::now()));
-                    cx.notify();
-                }
-            }))
-    }
-
-    fn option_menu(
-        &self,
-        key: &str,
-        options: &[Value],
-        value: &Value,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        self.menu_panel(key, p, cx)
-            .children(options.iter().enumerate().map(|(i, option)| {
-                let chosen = option["value"].clone();
-                let key = key.to_owned();
-                menu_item(
-                    SharedString::from(format!("option-{key}-{i}")),
-                    chosen == *value,
-                    string(&option["label"]),
-                    None,
-                    false,
-                    p,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.command(json!({"type":"set","key":key,"value":chosen}), cx)
-                }))
-            }))
-    }
-
-    /// A Mac-style pop-up button that opens a checkmarked menu below itself.
-    pub(super) fn popup(
-        &self,
-        key: &str,
-        options: &[Value],
-        value: &Value,
-        disabled: bool,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let open = self.picker.as_deref() == Some(key) && !disabled;
-        let trigger_key = key.to_owned();
-        div()
-            .relative()
-            .flex_none()
-            .child(
-                div()
-                    .id(SharedString::from(format!("popup-{key}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(24.))
-                    .px(px(8.))
-                    .max_w(px(196.))
-                    .rounded(px(6.))
-                    .bg(if open { p.control_on } else { p.control })
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(disabled, |el| el.opacity(0.45))
-                    .when(!disabled, |el| {
-                        el.cursor_pointer().hover(move |s| s.bg(p.control_on))
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(option_label(options, value)),
-                    )
-                    .child(div().text_size(px(9.)).text_color(p.muted).child("▼"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_picker(&trigger_key, disabled, cx)
-                    })),
-            )
-            .when(open, |el| {
-                el.child(div().absolute().top(relative(1.)).right_0().child(overlay(
-                    Corner::TopRight,
-                    4.,
-                    self.option_menu(key, options, value, p, cx),
-                )))
-            })
-    }
-
-    /// Inline choice for short option lists (Both / Original / Translation, 2 / 3 / 4).
     pub(super) fn segmented(
         &self,
         key: &str,
@@ -574,15 +445,17 @@ impl CaptionFlow {
                                 submit_text.is_empty(),
                                 p,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !submit_text.is_empty() {
-                                    this.custom_language = None;
-                                    this.command(
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if !submit_text.is_empty() {
+                                        this.custom_language = None;
+                                        this.command(
                                         json!({"type":"edit","key":"language","value":submit_text}),
                                         cx,
                                     );
-                                }
-                            })),
+                                    }
+                                },
+                            )),
                         )
                         .child(
                             self.small_button(
@@ -697,124 +570,6 @@ impl CaptionFlow {
             _ => row.child(label).into_any_element(),
         }
     }
-
-    pub(super) fn section_group(&self, section: &Value, p: Palette, cx: &mut Context<Self>) -> Div {
-        let fields = section["fields"].as_array().cloned().unwrap_or_default();
-        let note = section["note"].as_str().unwrap_or("").trim().to_owned();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .px_1()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.muted)
-                    .child(string(&section["title"])),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(10.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.line)
-                    .overflow_hidden()
-                    .children(fields.iter().enumerate().map(|(i, field)| {
-                        div()
-                            .when(i > 0, |el| el.border_t_1().border_color(p.line))
-                            .child(self.field_row(field, p, cx))
-                    })),
-            )
-            .when(!note.is_empty(), |el| {
-                el.child(
-                    div()
-                        .px_1()
-                        .text_size(px(11.))
-                        .text_color(p.muted)
-                        .child(note),
-                )
-            })
-    }
-
-    pub(super) fn inspector(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let sections = self.state["sections"][self.tab]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        div()
-            .w(px(340.))
-            .h_full()
-            .flex_none()
-            .bg(p.panel)
-            .border_l_1()
-            .border_color(p.line)
-            .flex()
-            .flex_col()
-            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                let paths = paths
-                    .paths()
-                    .iter()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .collect::<Vec<_>>();
-                this.command(json!({"type":"dropRoots","paths":paths}), cx)
-            }))
-            .child(
-                div().p_3().child(
-                    div()
-                        .flex()
-                        .p(px(2.))
-                        .rounded(px(8.))
-                        .bg(p.control)
-                        .children(
-                            ["Style", "Languages", "Models"]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, title)| {
-                                    let on = self.tab == i;
-                                    div()
-                                        .id(("tab", i))
-                                        .flex_1()
-                                        // Flex centring: a hover style resets text alignment.
-                                        .flex()
-                                        .justify_center()
-                                        .py(px(4.))
-                                        .rounded(px(6.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .when(on, |el| el.bg(p.control_on).shadow_sm())
-                                        .when(!on, |el| {
-                                            el.text_color(p.muted)
-                                                .cursor_pointer()
-                                                .hover(move |s| s.text_color(p.text))
-                                        })
-                                        .child(title)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.tab = i;
-                                            this.picker = None;
-                                            cx.notify();
-                                        }))
-                                }),
-                        ),
-                ),
-            )
-            .child(
-                div()
-                    .id(("inspector-scroll", self.tab))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_3()
-                    .pb_4()
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .children(
-                        sections
-                            .iter()
-                            .map(|section| self.section_group(section, p, cx)),
-                    ),
-            )
-    }
 }
+mod inspector;
+mod menus;

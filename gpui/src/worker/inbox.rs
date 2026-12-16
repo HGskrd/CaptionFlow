@@ -37,6 +37,8 @@ struct QueueState {
     error: Option<String>,
 }
 
+type AudioObserver = Arc<dyn Fn(&[f32]) + Send + Sync>;
+
 pub struct AudioInbox {
     threshold: f32,
     dictation: bool,
@@ -45,7 +47,7 @@ pub struct AudioInbox {
     condvar: Condvar,
     frames: Mutex<SegmentationState>,
     ranges: Mutex<VecDeque<(u64, f64, f64)>>,
-    observer: Option<Arc<dyn Fn(&[f32]) + Send + Sync>>,
+    observer: Option<AudioObserver>,
     on_speech_activity: Option<Arc<dyn Fn() + Send + Sync>>,
     last_activity: Mutex<Option<Instant>>,
 }
@@ -63,7 +65,7 @@ impl AudioInbox {
     pub fn new(
         threshold: f32,
         dictation: bool,
-        observer: Option<Arc<dyn Fn(&[f32]) + Send + Sync>>,
+        observer: Option<AudioObserver>,
         on_speech_activity: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         Self {
@@ -110,18 +112,15 @@ impl AudioInbox {
     }
 
     pub fn feed_pcm_bytes(&self, pcm: &[u8]) -> Result<(), String> {
-        if pcm.is_empty() || !pcm.len().is_multiple_of(4) {
-            return Ok(());
+        if !captionflow_gpui::protocol::valid_length(pcm.len()) {
+            return Err("Invalid audio frame length.".into());
         }
         let n = pcm.len() / 4;
-        if n > MAX_FRAME_SAMPLES {
-            return Ok(());
-        }
         let mut frame = Vec::with_capacity(n);
-        for chunk in pcm.chunks_exact(4) {
-            let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for chunk in pcm.as_chunks::<4>().0 {
+            let v = f32::from_le_bytes(*chunk);
             if !v.is_finite() {
-                return Ok(());
+                return Err("Non-finite audio sample.".into());
             }
             frame.push(v);
         }
@@ -171,7 +170,10 @@ impl AudioInbox {
             let end_sec = seg.total_samples as f64 / SAMPLE_RATE as f64;
             {
                 let mut ranges = self.ranges.lock().unwrap();
-                if let Some(existing) = ranges.iter_mut().rev().find(|(id, _, _)| *id == current_utt)
+                if let Some(existing) = ranges
+                    .iter_mut()
+                    .rev()
+                    .find(|(id, _, _)| *id == current_utt)
                 {
                     existing.1 = start_sec;
                     existing.2 = end_sec;
@@ -282,7 +284,7 @@ impl AudioInbox {
                         .read_exact(&mut header)
                         .map_err(|e| format!("Binary PCM header truncated: {e}"))?;
                     let len = u32::from_le_bytes(header) as usize;
-                    if len > MAX_FRAME_SAMPLES * 4 {
+                    if !captionflow_gpui::protocol::valid_length(len) {
                         return Err("Binary PCM frame exceeded maximum size.".into());
                     }
                     let mut pcm = vec![0u8; len];
@@ -425,12 +427,27 @@ mod tests {
         wire.extend_from_slice(&(voice.len() as u32).to_le_bytes());
         wire.extend_from_slice(&voice);
         wire.extend_from_slice(b"{\"type\":\"stop\"}\n");
-        let mut cursor = Cursor::new(wire);
+        let mut cursor = std::io::BufReader::with_capacity(2, Cursor::new(wire));
         inbox.read_stream(&mut cursor);
         assert!(inbox.error().is_none());
         let first = inbox.next_stream().unwrap();
         assert_eq!(first.samples.len(), 1600);
         assert!(first.is_final);
         assert!(inbox.next_stream().is_none());
+    }
+    #[test]
+    fn rejects_bad_binary_frames() {
+        for wire in [
+            &[0, 1][..],
+            &[0, 4, 0, 0, 0, 0, 0, 128, 127],
+            br#"{"type":"audio","pcm":"YQ=="}"#,
+            &[0, 4, 0, 0, 0, 1],
+            &[0, 3, 0, 0, 0, 0, 1, 2],
+            &[0, 255, 255, 255, 255],
+        ] {
+            let inbox = AudioInbox::new(0.008, false, None, None);
+            inbox.read_stream(&mut Cursor::new(wire));
+            assert!(inbox.error().is_some());
+        }
     }
 }

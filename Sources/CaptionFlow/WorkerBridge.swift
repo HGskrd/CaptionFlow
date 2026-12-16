@@ -2,6 +2,30 @@ import Foundation
 import Darwin
 import CryptoKit
 
+/// Legacy workers have no envelope. Once a session starts numbering events,
+/// require a continuous stream and an explicit completion before a clean exit.
+struct WorkerEventStream {
+    private var session: String?
+    private var sequence = 0
+    private var elapsed = 0
+    private var completed = false
+
+    mutating func accept(_ event: [String: Any]) -> Bool {
+        guard !completed, let kind = event["type"] as? String else { return false }
+        if session == nil && event["session_id"] == nil { return true }
+        guard let id = event["session_id"] as? String, !id.isEmpty,
+              session == nil || session == id, event["sequence"] as? Int == sequence + 1,
+              let next = event["elapsed_ms"] as? Int, next >= elapsed else { return false }
+        session = id
+        sequence += 1
+        elapsed = next
+        completed = kind == "session_completed"
+        return true
+    }
+
+    var finished: Bool { session == nil || completed }
+}
+
 /// A private JSON-lines subprocess. No HTTP server or cloud inference.
 final class WorkerBridge: @unchecked Sendable {
     private var process: Process?
@@ -263,6 +287,7 @@ final class WorkerBridge: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             defer { readerFinished.leave() }
             var buffer = Data()
+            var stream = WorkerEventStream()
             while true {
                 let done = autoreleasepool { () -> Bool in
                     let data = output.fileHandleForReading.availableData
@@ -270,13 +295,20 @@ final class WorkerBridge: @unchecked Sendable {
                     buffer.append(data)
                     while let end = buffer.firstIndex(of: 10) {
                         let line = buffer[..<end]; buffer.removeSubrange(...end)
-                        if let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { self?.onEvent?(value) }
+                        if let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any], stream.accept(value) {
+                            self?.onEvent?(value)
+                        } else {
+                            self?.reportFailure("Invalid or missing worker event. Transcript may be incomplete.")
+                        }
                     }
                     return false
                 }
                 if done { break }
             }
             // Drain protocol errors before reporting a generic process exit.
+            if !stream.finished || !buffer.isEmpty {
+                self?.reportFailure("Worker stopped before confirming completion.")
+            }
             p.waitUntilExit()
             errors.fileHandleForReading.readabilityHandler = nil
             self?.onExit?("Inference worker exited (\(p.terminationStatus)).")
@@ -348,7 +380,9 @@ final class WorkerBridge: @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 guard readerFinished.wait(timeout: .now() + timeout) == .success else {
                     stop()
-                    _ = readerFinished.wait(timeout: .now() + 2)
+                    // stop escalates after one second. A descendant can keep stdout
+                    // open even after the worker exits, so bound the extra wait.
+                    _ = readerFinished.wait(timeout: .now() + .milliseconds(1250))
                     continuation.resume(throwing: NSError(domain: "Worker shutdown", code: 1, userInfo: [NSLocalizedDescriptionKey: "The inference worker did not finish draining within \(Int(timeout)) seconds."]))
                     return
                 }
@@ -356,7 +390,14 @@ final class WorkerBridge: @unchecked Sendable {
                     continuation.resume(throwing: NSError(domain: "Worker shutdown", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "The inference worker exited before shutdown completed (\(p.terminationStatus))."]))
                     return
                 }
-                continuation.resume()
+                lock.lock()
+                let interrupted = failed
+                lock.unlock()
+                if interrupted {
+                    continuation.resume(throwing: NSError(domain: "Worker shutdown", code: 2, userInfo: [NSLocalizedDescriptionKey: "Worker delivery was incomplete."]))
+                } else {
+                    continuation.resume()
+                }
             }
         }
         process = nil

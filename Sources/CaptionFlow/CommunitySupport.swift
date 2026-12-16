@@ -49,15 +49,22 @@ final class CommunitySupport: ObservableObject {
         let data = try await request("v1/enroll", method: "POST", body: ["consent_version": 1])
         if enabled, let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] { token = result["token"] as? String }
     }
+    nonisolated static func diagnosticBody(_ phase: String, version: String, hardware: [String: Any], error: String?) -> [String: Any] {
+        var body: [String: Any] = ["schema": 1, "app_version": version, "phase": phase, "hardware": hardware, "error_fingerprint": NSNull()]
+        if let error {
+            body["error_fingerprint"] = SHA256.hash(data: Data(error.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        return body
+    }
+
     func diagnostic(_ phase: String, error: String? = nil) async {
         guard enabled else { return }
         do {
             try await enroll()
-            var body: [String: Any] = ["schema": 1, "app_version": Self.version, "phase": phase,
-                "hardware": ["os": "Darwin", "os_release": ProcessInfo.processInfo.operatingSystemVersionString,
-                             "logical_cores": ProcessInfo.processInfo.processorCount,
-                             "ram_bytes": ProcessInfo.processInfo.physicalMemory]]
-            if let error { body["error_fingerprint"] = SHA256.hash(data: Data(error.utf8)).map { String(format: "%02x", $0) }.joined() }
+            let body = Self.diagnosticBody(phase, version: Self.version, hardware: [
+                "os": "Darwin", "os_release": ProcessInfo.processInfo.operatingSystemVersionString,
+                "logical_cores": ProcessInfo.processInfo.processorCount, "ram_bytes": ProcessInfo.processInfo.physicalMemory
+            ], error: error)
             _ = try await request("v1/diagnostics", method: "POST", body: body)
         } catch { if enabled { status = "Feedback service unavailable; local use continues." } }
     }

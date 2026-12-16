@@ -51,7 +51,10 @@ final class WorkerBridgeTests: XCTestCase {
         try bridge.start(configuration: ["type": "configure"], executable: URL(fileURLWithPath: "/bin/cat"), arguments: [])
         bridge.sendAudio(Data(repeating: 1, count: 16))
         bridge.sendAudio(Data(repeating: 2, count: 16))
-        try await bridge.finish(timeout: 5)
+        do {
+            try await bridge.finish(timeout: 5)
+            XCTFail("Overflow cannot complete successfully")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("incomplete")) }
         let errors = events.snapshot.filter { $0["type"] as? String == "error" }
         XCTAssertEqual(errors.count, 1)
         XCTAssertTrue((errors.first?["message"] as? String)?.contains("avoid losing speech") == true)

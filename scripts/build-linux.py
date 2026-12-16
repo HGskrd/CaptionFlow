@@ -26,7 +26,7 @@ def stage_app(staging, offline_models, gpui_binary, *, offline=False):
         stage_offline_assets(staging / "portable/data", "linux-x86_64-cpu-vulkan", ROOT / "dist/offline-downloads")
         resources = Path("Sources/CaptionFlow/Resources/worker")
         (staging / resources).mkdir(parents=True)
-        for name in ("release.json", "languages.json"):
+        for name in ("release.json", "languages.json", "catalog.json"):
             shutil.copy2(ROOT / resources / name, staging / resources / name)
     else:
         for source in ("portable", "Sources/CaptionFlow/Resources/worker", "docs/fixtures"):
@@ -51,6 +51,7 @@ def stage_app(staging, offline_models, gpui_binary, *, offline=False):
         raise ValueError("Audio library must be built on Linux")
     if offline:
         return
+    shutil.copy2(ROOT / "native/CaptionAudio/vendor/COPYING", staging / "portable/SpeexDSP-LICENSE.txt")
     cache = staging / "portable/data/downloads"
     cache.mkdir(parents=True)
     for backend in ("cpu", "vulkan"):
@@ -93,6 +94,9 @@ def build(output, offline_models=False, python_version="3.14", gpui_binary=None,
     with tempfile.TemporaryDirectory(prefix="linux-staging-", dir=dist) as temporary:
         staging = Path(temporary) / ("CaptionFlow.AppDir" if appimage else "CaptionFlow")
         stage_app(staging, offline_models, gpui_binary, offline=offline)
+        if not offline_models:
+            from release_matrix import verify_tree
+            verify_tree(staging, "CaptionFlow-Linux-x86_64" + ("-Offline" if offline else "") + (".AppImage" if appimage else ".tar.gz"))
         if appimage:
             from linux_appimage import package_appimage
             package_appimage(staging, output, ROOT, offline=offline)

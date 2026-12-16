@@ -86,4 +86,5 @@ jobs:
           name: Release-upload-verification
           path: |
             dist/stage-release/SHA256SUMS.txt
+            dist/stage-release/inventory.json
             dist/stage-release/uploaded-assets.json

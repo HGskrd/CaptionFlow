@@ -1,9 +1,54 @@
-fn dispatch_transcript_event(bytes: &[u8]) {
-    if let Ok(event) = serde_json::from_slice::<crate::document::LiveEvent>(bytes) {
-        crate::document::LIVE.lock().unwrap().receive(&event);
+use captionflow_gpui::protocol::{Event, Origin, Stream};
+use std::sync::{LazyLock, Mutex};
+
+static STREAM: LazyLock<Mutex<Stream>> = LazyLock::new(|| Mutex::new(Stream::default()));
+
+/// Serialize host callbacks before either projection sees them. The Swift bridge
+/// also fences old callbacks with its UUID, and the legacy pipe has one reader.
+pub(crate) fn deliver(event: Event, generation: Option<u64>) -> Option<u64> {
+    let mut stream = STREAM.lock().unwrap();
+    let current = stream.generation();
+    let stamp = match &event {
+        Event::Begin { source, .. } => stream.begin(if source == "Dictation" {
+            Origin::Dictation
+        } else {
+            Origin::Live
+        }),
+        Event::PreviewBegin => stream.begin(Origin::Preview),
+        _ => stream.next_event(generation.unwrap_or(current))?,
+    };
+    let preview = matches!(
+        event,
+        Event::PreviewBegin | Event::PreviewSource { .. } | Event::PreviewTranslation { .. }
+    );
+    if preview != (stamp.origin == Origin::Preview) {
+        return None;
     }
-    if let Ok(event) = serde_json::from_slice::<crate::history::Event>(bytes) {
+    if matches!(
+        event,
+        Event::Source { .. }
+            | Event::Translation { .. }
+            | Event::PreviewSource { .. }
+            | Event::PreviewTranslation { .. }
+    ) {
+        crate::frame_metrics::received();
+    }
+    crate::document::LIVE.lock().unwrap().receive(&event);
+    if matches!(event, Event::End | Event::Interrupted) {
+        stream.close();
+    }
+    if !preview && !matches!(event, Event::SpeechActivity) {
         crate::history::HISTORY.lock().unwrap().receive(event);
+    }
+    Some(stamp.generation)
+}
+#[cfg(target_os = "macos")]
+fn dispatch_transcript_event(bytes: &[u8]) {
+    match serde_json::from_slice(bytes) {
+        Ok(event) => {
+            deliver(event, None);
+        }
+        Err(_) => eprintln!("Invalid caption event"),
     }
 }
 
@@ -46,6 +91,13 @@ mod native {
                 let snapshot = *library.get(b"captionflow_snapshot\0")?;
                 let free = *library.get(b"captionflow_free\0")?;
                 initialize(receive_transcript);
+                extern "C" fn history_ready() -> i32 {
+                    i32::from(crate::history::HISTORY.lock().unwrap().poll())
+                }
+                type Register = unsafe extern "C" fn(extern "C" fn() -> i32);
+                if let Ok(register) = library.get::<Register>(b"captionflow_history_ready\0") {
+                    register(history_ready);
+                }
                 Ok(Self {
                     _library: ManuallyDrop::new(library),
                     command,
@@ -81,7 +133,7 @@ pub use native::Engine;
 
 #[cfg(not(target_os = "macos"))]
 mod portable {
-    use crate::{history::HISTORY, portable_engine::PortableEngine};
+    use crate::portable_engine::PortableEngine;
     use serde_json::{Value, json};
     use std::{
         io::{BufRead, BufReader, Write},
@@ -98,7 +150,10 @@ mod portable {
     impl Engine {
         pub fn load(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
             if !crate::paths::is_cohere_only(Some(root))
-                && std::env::var("CAPTIONFLOW_LEGACY_PY_ENGINE").ok().as_deref() == Some("1")
+                && std::env::var("CAPTIONFLOW_LEGACY_PY_ENGINE")
+                    .ok()
+                    .as_deref()
+                    == Some("1")
             {
                 Ok(Self::Legacy(LegacyEngine::load(root)?))
             } else {
@@ -175,29 +230,19 @@ mod portable {
                 for line in BufReader::new(output).lines() {
                     let Ok(line) = line else { break };
                     if let Ok(mut value) = serde_json::from_str::<Value>(&line) {
-                        if let Some(event) = value
-                            .as_object_mut()
-                            .and_then(|value| value.remove("transcriptEvent"))
-                        {
-                            if let Ok(live) = serde_json::from_value(event.clone()) {
-                                crate::document::LIVE.lock().unwrap().receive(&live);
-                            }
+                        if let Some(event) = value.as_object_mut().and_then(|v| {
+                            v.remove("transcriptEvent")
+                                .or_else(|| v.remove("liveEvent"))
+                        }) {
                             if let Ok(event) = serde_json::from_value(event) {
-                                HISTORY.lock().unwrap().receive(event);
-                            }
-                        } else if let Some(event) = value
-                            .as_object_mut()
-                            .and_then(|value| value.remove("liveEvent"))
-                        {
-                            if let Ok(live) = serde_json::from_value(event) {
-                                crate::document::LIVE.lock().unwrap().receive(&live);
+                                super::deliver(event, None);
                             }
                         } else {
                             *receiver.lock().unwrap() = Some(value);
                         }
                     }
                 }
-                HISTORY.lock().unwrap().finish();
+                super::deliver(super::Event::Interrupted, None);
                 let mut state = receiver.lock().unwrap();
                 let value = state.get_or_insert_with(|| json!({}));
                 value["error"] = json!(

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mac acceptance for signed component swaps and tamper rejection.
 
-Uses the existing local release key, disposable fixtures under dist, and a
+Uses the existing local release key, disposable fixtures in a temporary directory, and a
 release-built GPUI executable. No captured audio or user installation is used.
 """
 import base64
@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]; os.chdir(ROOT)
 release=json.loads((ROOT/'Sources/CaptionFlow/Resources/worker/release.json').read_text())
@@ -22,9 +23,8 @@ OLD_SEQUENCE=release['sequence']; NEW_SEQUENCE=OLD_SEQUENCE+1
 OLD_VERSION=release['version']
 parts=OLD_VERSION.split('.'); parts[-1]=str(int(parts[-1])+1); NEW_VERSION='.'.join(parts)
 assert sys.platform == 'darwin', 'This installed-bundle acceptance uses macOS'
-directory=ROOT/'dist/update-acceptance'
-if directory.exists():shutil.rmtree(directory)
-directory.mkdir(parents=True)
+temporary=tempfile.TemporaryDirectory(prefix='captionflow-update-test-')
+directory=Path(temporary.name)
 app=directory/'CaptionFlow Test.app'; stage=directory/'.CaptionFlow-update-acceptance';stage.mkdir()
 marker=directory/'launched.txt'
 
@@ -34,9 +34,24 @@ def make_bundle(path,text,sequence):
  (path/'Contents/Resources/python/lib').mkdir(parents=True)
  (path/'Contents/Resources/python/lib/runtime.bin').write_bytes(hashlib.shake_256(b'unchanged runtime fixture').digest(1024*1024))
  source=directory/(text+'.c')
- source.write_text('#include <stdio.h>\nint main(){FILE*f=fopen('+json.dumps(str(marker))+',"w");if(f){fputs('+json.dumps(text)+',f);fclose(f);}return 0;}\n')
- subprocess.run(['/usr/bin/clang',str(source),'-o',str(path/'Contents/MacOS/Probe')],check=True,env={**os.environ,'DEVELOPER_DIR':'/Library/Developer/CommandLineTools'})
- (path/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Probe',CFBundleIdentifier='dev.captionflow.update-acceptance',CFBundleName='CaptionFlow Test',CFBundlePackageType='APPL',CFBundleShortVersionString=OLD_VERSION if sequence==OLD_SEQUENCE else NEW_VERSION,CFBundleVersion=str(sequence))))
+ source.write_text(f"""
+#include <stdio.h>
+#include <unistd.h>
+int main(int argc, char **argv) {{
+    FILE *f=fopen({json.dumps(str(marker))},"w");
+    if (f) {{ fputs({json.dumps(text)},f); fclose(f); }}
+    if (argc == 3 && {int(text=="new")}) {{
+        char path[4096];
+        snprintf(path,sizeof(path),"%s/ready-%d",argv[2],getpid());
+        FILE *ack=fopen(path,"wx");
+        if (!ack) return 1;
+        fclose(ack);
+    }}
+    return 0;
+}}
+""")
+ subprocess.run(['/usr/bin/clang',str(source),'-o',str(path/'Contents/MacOS/CaptionFlowGPUI')],check=True,env={**os.environ,'DEVELOPER_DIR':'/Library/Developer/CommandLineTools'})
+ (path/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='CaptionFlowGPUI',CFBundleIdentifier='dev.captionflow.update-acceptance',CFBundleName='CaptionFlow Test',CFBundlePackageType='APPL',CFBundleShortVersionString=OLD_VERSION if sequence==OLD_SEQUENCE else NEW_VERSION,CFBundleVersion=str(sequence))))
  (path/'Contents/Resources/worker/release.json').write_text(json.dumps(dict(version=OLD_VERSION if sequence==OLD_SEQUENCE else NEW_VERSION,sequence=sequence)))
  subprocess.run([sys.executable,'scripts/sign-app.py',str(path)],check=True,stdout=subprocess.DEVNULL)
 
@@ -57,8 +72,9 @@ subprocess.run([str(helper),'--apply-update',str(stage),str(app),'99999999'],che
 for _ in range(50):
  if marker.exists():break
  time.sleep(.1)
+assert json.loads((stage/'installed.json').read_text())['sequence']==NEW_SEQUENCE
 assert marker.read_text()=='new','Replacement did not relaunch'
-assert (stage/'previous/Contents/MacOS/Probe').exists(),'Previous installation not preserved'
+assert (stage/'previous/Contents/MacOS/CaptionFlowGPUI').exists(),'Previous installation not preserved'
 assert json.loads((app/'Contents/Resources/worker/release.json').read_text())['sequence']==NEW_SEQUENCE
 print('Signed component update: verified, installed, relaunched; previous install retained')
 
@@ -71,3 +87,23 @@ subprocess.run([str(helper),'--apply-update',str(bad),str(app),'99999999'],check
 assert (bad/'update-error.txt').exists(),'Tampered update was not rejected'
 assert json.loads((app/'Contents/Resources/worker/release.json').read_text())['sequence']==NEW_SEQUENCE
 print('Tampered component rejected; installed app remained intact')
+
+# Valid replacement starts but exits before creating its window.
+failed=directory/'.CaptionFlow-update-early-exit'
+failed.mkdir()
+make_bundle(failed/app.name,'early',NEW_SEQUENCE)
+subprocess.run([sys.executable,'scripts/package-update.py','--root',str(failed/app.name),
+                '--platform','macos-aarch64','--output',str(directory/'early-payload')],check=True)
+shutil.copy2(directory/'early-payload/gpui-macos-aarch64.json',failed/'manifest.json')
+shutil.rmtree(app)
+shutil.copytree(stage/'previous',app)
+subprocess.run([str(helper),'--apply-update',str(failed),str(app),'99999999'],check=True,timeout=20)
+assert 'before opening' in (failed/'update-error.txt').read_text()
+assert not (failed/'installed.json').exists()
+assert json.loads((app/'Contents/Resources/worker/release.json').read_text())['sequence']==OLD_SEQUENCE
+for _ in range(50):
+ if marker.exists() and marker.read_text()=='old':break
+ time.sleep(.1)
+assert marker.read_text()=='old'
+print('Early exit restored and relaunched the previous installation')
+temporary.cleanup()

@@ -5,11 +5,12 @@ mod controls;
 mod document;
 mod engine;
 mod focus;
+mod frame_metrics;
 mod history;
 mod history_view;
 mod paths;
 mod portable_engine;
-mod runtime_assets;
+use captionflow_gpui::runtime_assets;
 mod updater;
 use engine::Engine;
 use gpui::{
@@ -212,7 +213,16 @@ impl CaptionFlow {
                             this.live_version = live_version;
                             cx.notify();
                         }
-                        let history_version = history::HISTORY.lock().unwrap().version;
+                        let (history_version, flushed) = {
+                            let mut h = history::HISTORY.lock().unwrap();
+                            let flushed = h.poll();
+                            (h.version, flushed)
+                        };
+                        if let Some(view) = &mut this.history_view
+                            && view.poll(this.history_version != history_version)
+                        {
+                            cx.notify();
+                        }
                         if this.history_version != history_version {
                             this.history_version = history_version;
                             cx.notify();
@@ -235,7 +245,7 @@ impl CaptionFlow {
                             this.update_status = status;
                             cx.notify();
                         }
-                        if this.quitting && this.flag("shutdownComplete") {
+                        if this.quitting && flushed && this.flag("shutdownComplete") {
                             if this.installing_update
                                 && let Err(error) = this.updates.launch_helper()
                             {
@@ -244,6 +254,7 @@ impl CaptionFlow {
                                 this.installing_update = false;
                                 return true;
                             }
+                            frame_metrics::report();
                             cx.quit();
                             return false;
                         }
@@ -323,7 +334,9 @@ impl CaptionFlow {
         if preferences["displayMode"] != "Translation" {
             let text = match &transcript {
                 Some(transcript) => transcript.original.clone(),
-                None => live.original.plain_text(document::PresentationMode::Transcript),
+                None => live
+                    .original
+                    .plain_text(document::PresentationMode::Transcript),
             };
             lanes.push(text);
         }
@@ -671,6 +684,9 @@ fn main() {
             },
         )
         .expect("open CaptionFlow window");
+        if let Err(error) = updater::acknowledge_launch() {
+            eprintln!("Update acknowledgement failed. {error}");
+        }
         cx.activate(true);
     });
 }

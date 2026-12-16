@@ -158,6 +158,9 @@ def build(output, offline_models=False):
             'Keep portable\\data when moving to a new release.\n\n'
             'Installer startup and automated audio tests run on Windows CI. Physical device and driver behavior require testing. Third-party licenses are included in the embedded Python, wheels and runtime archives.\n'
         )
+    if not offline_models:
+        from release_matrix import verify_tree
+        verify_tree(staging, "CaptionFlow-Setup-Light-x64.exe")
     (staging / 'README.txt').write_text(readme, encoding='utf-8')
     lock_path.write_text(json.dumps(lock, indent=2) + '\n')
     (staging / 'dependency-sha256.json').write_text(json.dumps(lock, indent=2))

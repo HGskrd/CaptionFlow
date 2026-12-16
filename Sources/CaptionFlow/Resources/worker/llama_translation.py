@@ -138,6 +138,10 @@ class LlamaTranslator:
                     last = visible
                     self.emit("translation", revision=revision, caption_id=caption_id, language=language,
                               text=visible, cached_tokens=0, final=False)
+            else:
+                raise RuntimeError("Translation ended before completion.")
+        if not output.strip():
+            raise RuntimeError("Empty translation.")
         self.emit("translation", revision=revision, caption_id=caption_id, language=language,
                   text=output.strip(), cached_tokens=0, final=True)
 

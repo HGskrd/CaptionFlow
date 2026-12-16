@@ -7,6 +7,12 @@ import UniformTypeIdentifiers
 // Both frontends use AppState, AudioCapture, WorkerBridge and the same worker resources.
 // These C entry points are called exclusively on GPUI's AppKit main thread.
 @MainActor private var engine: GPUIEngine?
+@MainActor private var historyReady: (@convention(c) () -> Int32)?
+
+@_cdecl("captionflow_history_ready") @MainActor
+public func captionflowHistoryReady(_ ready: @escaping @convention(c) () -> Int32) {
+    historyReady = ready
+}
 
 @MainActor
 final class GPUIEngine: NSObject {
@@ -51,6 +57,8 @@ final class GPUIEngine: NSObject {
         }
         state.preferences = preferences
         super.init()
+        state.$preferences.sink { [weak self] _ in self?.settingsCache = nil }.store(in: &observers)
+        state.$models.sink { [weak self] _ in self?.settingsCache = nil }.store(in: &observers)
         state.objectWillChange.sink { [weak self] in self?.dirty = true }.store(in: &observers)
         state.community.objectWillChange.sink { [weak self] in self?.dirty = true }.store(in: &observers)
         // AppKit's Dock Quit must drain the same worker as the menu and close button.
@@ -58,9 +66,12 @@ final class GPUIEngine: NSObject {
         if let delegate = NSApp.delegate, let delegateClass = object_getClass(delegate) {
             let block: @convention(block) (AnyObject, NSApplication) -> UInt = { _, application in
                 engine?.dictation.shutdown()
-                if engine?.state.active != true { return NSApplication.TerminateReply.terminateNow.rawValue }
+                if engine?.state.active != true && historyReady?() != 0 { return NSApplication.TerminateReply.terminateNow.rawValue }
                 Task { @MainActor in
                     await engine?.state.shutdown()
+                    while historyReady?() == 0 {
+                        try? await Task.sleep(nanoseconds: 20_000_000)
+                    }
                     application.reply(toApplicationShouldTerminate: true)
                 }
                 return NSApplication.TerminateReply.terminateLater.rawValue
@@ -240,9 +251,13 @@ final class GPUIEngine: NSObject {
         ["title": title, "fields": fields, "note": note]
     }
 
-    func snapshot() -> [String: Any] {
+    private var settingsCache: (active: Bool, locked: Bool, sections: [Any], preferences: Any)?
+    private func settings() -> (sections: [Any], preferences: Any) {
         let p = state.preferences
         let locked = sessionSettingsLocked
+        if let cache = settingsCache, cache.active == state.active, cache.locked == locked {
+            return (cache.sections, cache.preferences)
+        }
         var style = [
             section("Typography", [
                 field("select", "typeface", "Typeface", p.typeface, options: choices(fonts)),
@@ -328,6 +343,14 @@ final class GPUIEngine: NSObject {
         ]
         models.append(section("Audio sensitivity", [field("number", "silenceThreshold", "Silence threshold", p.silenceThreshold, disabled: locked, minimum: 0.001, maximum: 0.04, step: 0.001)], note: "Lower this for quiet voices; raise it to ignore background noise."))
         let preferences = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(p))) ?? [:]
+        let sections: [Any] = [style, languages, models]
+        settingsCache = (state.active, locked, sections, preferences)
+        return (sections, preferences)
+    }
+
+    func snapshot() -> [String: Any] {
+        let p = state.preferences
+        let settings = settings()
         let input = state.isFileSession ? "Audio file" : p.source.rawValue
         let audioState = state.isFileSession ? state.phase
             : state.capturedSeconds == 0 ? "Waiting for \(input.lowercased())…"
@@ -351,7 +374,7 @@ final class GPUIEngine: NSObject {
             }
         }
         let phase = state.phase + ((state.busy || state.installing) ? " · \(Int(Date().timeIntervalSince(loadingSince)))s elapsed" : "")
-        var result: [String: Any] = ["preferences": preferences, "sections": [style, languages, models],
+        var result: [String: Any] = ["preferences": settings.preferences, "sections": settings.sections,
                 "reduceMotion": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
                 "phase": phase, "active": state.active, "listening": state.listening, "fileSession": state.isFileSession,
                 "audioState": audioState, "capturedSeconds": state.capturedSeconds,

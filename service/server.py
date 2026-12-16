@@ -17,7 +17,7 @@ STATE = Path(os.environ.get("CAPTIONFLOW_STATE", "/var/lib/captionflow"))
 MAX_BODY = 2 * 1024 * 1024
 LOCK = threading.Lock()
 RATE = {}
-FORBIDDEN = {"audio", "pcm", "transcript", "text", "hostname", "serial", "username", "token", "diagnostic_tail", "error"}
+FORBIDDEN = {"audio", "pcm", "transcript", "text", "hostname", "serial", "username", "token", "diagnostic_tail", "error", "speech_model_path", "translation_model_path"}
 
 
 @contextmanager
@@ -40,10 +40,33 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS reports (digest TEXT, client TEXT REFERENCES clients(id) ON DELETE CASCADE, kind TEXT, received REAL, payload TEXT, PRIMARY KEY(digest,client))")
 
 
+def expire_before(conn, now):
+    conn.execute("DELETE FROM reports WHERE received < ?", (now - 30 * 86400,))
+
+
+def validate_submission(path, value):
+    validate(value)
+    allowed = {"schema", "app_version"}
+    if path.endswith("/reports"):
+        allowed.add("report")
+        if not isinstance(value.get("report"), dict):
+            raise ValueError("Invalid report")
+    else:
+        allowed.update(("phase", "hardware", "metrics", "error_fingerprint"))
+        if not isinstance(value.get("phase"), str):
+            raise ValueError("Invalid phase")
+        for key in ("hardware", "metrics"):
+            if key in value and not isinstance(value[key], dict):
+                raise ValueError("Invalid diagnostic")
+    if (type(value.get("schema")) is not int or value["schema"] != 1
+            or not isinstance(value.get("app_version"), str) or value.keys() - allowed):
+        raise ValueError("Invalid envelope")
+
+
 def expire_reports():
     while True:
         with connection() as conn:
-            conn.execute("DELETE FROM reports WHERE received < ?", (time.time() - 30 * 86400,))
+            expire_before(conn, time.time())
         time.sleep(3600)
 
 
@@ -119,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
             value = json.loads(self.rfile.read(size), parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite JSON")))
             if not isinstance(value, dict): raise ValueError("Expected object")
             with connection() as conn:
-                conn.execute("DELETE FROM reports WHERE received < ?", (time.time() - 30 * 86400,))
+                expire_before(conn, time.time())
                 if path == PREFIX + "/v1/enroll":
                     if value != {"consent_version": 1}: return self.respond(400, {})
                     if conn.execute("SELECT count(*) FROM clients").fetchone()[0] > 10000: return self.respond(503, {})
@@ -130,8 +153,7 @@ class Handler(BaseHTTPRequestHandler):
                 client = self.auth(conn)
                 if not client: return self.respond(401, {})
                 if path not in (PREFIX + "/v1/reports", PREFIX + "/v1/diagnostics"): return self.respond(404, {})
-                validate(value)
-                if value.get("schema") != 1: return self.respond(400, {})
+                validate_submission(path, value)
                 if conn.execute("SELECT coalesce(sum(length(payload)),0) FROM reports").fetchone()[0] > 500 * 1024 * 1024:
                     return self.respond(503, {"error_code": "storage_quota"})
                 if conn.execute("SELECT count(*) FROM reports WHERE client=? AND received>?", (client, time.time() - 86400)).fetchone()[0] >= 200:
@@ -141,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("INSERT OR IGNORE INTO reports VALUES (?,?,?,?,?)", (digest, client, path.rsplit("/",1)[-1], time.time(), payload))
                 conn.commit()
                 self.respond(201, {"accepted": True, "digest": digest})
-        except (ValueError, TypeError, KeyError): self.respond(400, {"error_code": "invalid_report"})
+        except (ValueError, TypeError, KeyError, RecursionError): self.respond(400, {"error_code": "invalid_report"})
     def do_DELETE(self):
         if self.path != PREFIX + "/v1/self": return self.respond(404, {})
         with connection() as conn:

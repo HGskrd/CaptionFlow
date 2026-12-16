@@ -42,6 +42,7 @@ MAP
   gpui/native/*.swift -o "$APP/Contents/Frameworks/libCaptionFlowEngine.dylib"
 rm -rf "$APP/Contents/Resources/worker"
 mkdir -p "$APP/Contents/Resources/worker"
+cp native/CaptionAudio/vendor/COPYING "$APP/Contents/Resources/SpeexDSP-LICENSE.txt"
 cp Sources/CaptionFlow/Resources/worker/*.{py,txt,json} "$APP/Contents/Resources/worker/"
 cp "${APP_ICON:-packaging/assets/CaptionFlow.icns}" "$APP/Contents/Resources/CaptionFlow.icns"
 "$PYTHON" - "$APP/Contents/Info.plist" "$APP_NAME" <<'PY'

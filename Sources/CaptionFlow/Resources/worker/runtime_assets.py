@@ -12,39 +12,13 @@ import urllib.error
 import urllib.request
 import zipfile
 
-NEMO_VERSION = "0.3.0"
-LLAMA_TAG = "b12110"  # Release v0.9.0's published nightly tag.
-NEMO_HASHES = {
-    "macos-aarch64-metal": "2b972ed8b5dba07492212acf8cb75cbf34ecb141198ffa1997febe84b7c4d9ed",
-    "macos-aarch64-cpu": "2c3a7a719b778daeb14f147e011891f16e4b2ac62388d8b8d8b365cc2eebdf15",
-    "macos-x86_64-cpu": "97e98aa5eb82dffa4f513f26336b5301d792c9fb43f720ac8f9520a0e92ffe3f",
-    "windows-x86_64-cpu": "4ed9740e361e4653f56c3dce7d1e81883a1c8b831c1bd7d01567fff1130b5b05",
-    "windows-x86_64-vulkan": "72b3b8b41bfe2be0320eff4e9d310594e4f99deefcde4a157799a039656963ce",
-    "linux-x86_64-cpu": "255f12b722ab15b2a38a51cf125d56e3fa97058b528f7e895b39d6a473deb06e",
-    "linux-x86_64-vulkan": "2a8b2ca4610b6ea5d659ba10794526f6e5a77fb1623d52c35272a9fd1f74abac",
-}
-LLAMA_ASSETS = {
-    "linux-x86_64-cpu": ("ubuntu-x64.tar.gz", "368227edcc229be5f9bed16a2223d79b5e41d0ac2e19bcf5825e82291c060e55"),
-    "linux-x86_64-vulkan": ("ubuntu-vulkan-x64.tar.gz", "a5d741940956ec62e8783aee7e5a4c7c761af867d6f027c3277a51e1a3ac59b0"),
-    "macos-x86_64-cpu": ("macos-x64.tar.gz", "c8094268b6bf62f4998f0e45656fd9f5e2d4afb6b1cd0044d761db64be1dd47d"),
-    "macos-aarch64": ("macos-arm64.tar.gz", "4f5b8de12e0b9516658ca6a5764c6ffb3d7c659c3dd538556b1413c7b4050662"),
-    "windows-x86_64-cpu": ("win-cpu-x64.zip", "98901e327c252875accaf2d1bf364e10e868843b0b63468baad1aa945cdc5da2"),
-    "windows-x86_64-vulkan": ("win-vulkan-x64.zip", "9732a5e48887ca54d0bfe4af4324dc85fd56cd8cda19b52df3542fa6ebe6874f"),
-}
-MODELS = {
-    "nemotron": {
-        "repo": "nvidia/nemotron-3.5-asr-streaming-0.6b",
-        "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
-        "file": "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
-        "sha256": "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1",
-    },
-    "hy-mt2": {
-        "repo": "tencent/Hy-MT2-1.8B-GGUF",
-        "revision": "a0c709d9fac510f2c807aa3af52872340dc37a4a",
-        "file": "Hy-MT2-1.8B-Q4_K_M.gguf",
-        "sha256": "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
-    },
-}
+CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf-8"))
+NEMO_VERSION = CATALOG["nemo_version"]
+LLAMA_TAG = CATALOG["llama_tag"]
+NEMO_HASHES = CATALOG["nemo_hashes"]
+LLAMA_ASSETS = CATALOG["llama_assets"]
+# Only these two artifacts belong to the legacy portable bundle.
+MODELS = {key: CATALOG["models"][key] for key in ("nemotron", "hy-mt2")}
 
 
 def sha256(path):

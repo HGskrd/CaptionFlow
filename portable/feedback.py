@@ -23,7 +23,7 @@ FORBIDDEN = {"audio", "pcm", "transcript", "text", "hostname", "serial", "userna
 
 def public_report(value):
     if isinstance(value, dict):
-        return {k: public_report(v) for k, v in value.items() if k not in FORBIDDEN}
+        return {k: public_report(v) for k, v in value.items() if k.casefold() not in FORBIDDEN}
     if isinstance(value, list): return [public_report(v) for v in value]
     if isinstance(value, str): return redact(value)[:2000]
     return value
@@ -34,6 +34,8 @@ class Feedback:
         self.directory = Path(directory)
         self.path = self.directory / "network-consent.json"
         self.lock = threading.RLock()
+        self.enrolling = threading.Lock()
+        self.generation = 0
         self.offline_only = is_offline_bundle(self.directory)
         if self.offline_only:
             self.state = {"consent": False, "consent_version": 1}
@@ -52,6 +54,7 @@ class Feedback:
 
     def consent(self, enabled):
         with self.lock:
+            self.generation += 1
             self.state["consent"] = False if self.offline_only else bool(enabled)
             self.state["consent_version"] = 1
             self.save()
@@ -63,25 +66,42 @@ class Feedback:
             if self.state.get("token"): headers["Authorization"] = "Bearer " + self.state["token"]
             request = urllib.request.Request(BASE_URL + path, data=json.dumps(body).encode() if body is not None else None,
                                              headers=headers, method=method)
-            with urllib.request.urlopen(request, timeout=15) as response:
-                return json.load(response)
+            generation = self.generation
+        with urllib.request.urlopen(request, timeout=15) as response:
+            result = json.load(response)
+        with self.lock:
+            self.check_consent(generation)
+        return result
+
+    def check_consent(self, generation):
+        if not self.allowed or generation != self.generation:
+            raise PermissionError("Network consent changed")
 
     def enroll(self):
-        with self.lock:
-            if not self.allowed: raise PermissionError("Local-only mode")
-            if not self.state.get("token"):
-                self.state.update(self.request("/v1/enroll", {"consent_version": 1}))
+        with self.enrolling:
+            with self.lock:
+                generation = self.generation
+                self.check_consent(generation)
+                if self.state.get("token"):
+                    return generation
+            credentials = self.request("/v1/enroll", {"consent_version": 1})
+            with self.lock:
+                self.check_consent(generation)
+                self.state.update(credentials)
                 self.save()
+                return generation
 
     def upload(self, report, force=True):
-        self.enroll()
+        generation = self.enroll()
         # Long, resumable sessions can exceed a whole-report request's size/quota.
         # Send only new terminal trial records, in bounded batches. Running
         # checkpoints stay local until Stop, completion or crash recovery.
         if not force and time.time() - self.state.get("last_report_upload", 0) < 600:
             return
         report = public_report(report)
-        sent = self.state.setdefault("uploaded_trials", {})
+        with self.lock:
+            self.check_consent(generation)
+            sent = self.state.setdefault("uploaded_trials", {})
         pending = []
         for trial in report.get("trials", []):
             if trial.get("status") == "running": continue
@@ -90,10 +110,13 @@ class Feedback:
             if sent.get(identity) != digest:
                 pending.append((identity, digest, trial))
         for offset in range(0, len(pending), 50):
+            with self.lock:
+                self.check_consent(generation)
             batch = pending[offset:offset + 50]
             self.request("/v1/reports", {"schema": 1, "app_version": VERSION,
                          "report": {**report, "trials": [item[2] for item in batch]}})
             with self.lock:
+                self.check_consent(generation)
                 for identity, digest, _ in batch: sent[identity] = digest
                 self.state["last_report_upload"] = time.time()
                 self.save()
@@ -114,6 +137,7 @@ class Feedback:
     def revoke(self):
         error = None
         with self.lock:
+            self.generation += 1
             try:
                 if self.allowed and self.state.get("token"):
                     self.request("/v1/self", method="DELETE")

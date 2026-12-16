@@ -1,0 +1,15 @@
+[
+  {"type":"begin","source":"Fixture","date":"2026-12-16","targets":["French"]},
+  {"type":"ready"},
+  {"type":"speech_activity"},
+  {"type":"source","caption_id":"1","revision":1,"text":"A","final":true,"extension":1},
+  {"type":"source","caption_id":"1","revision":1,"text":"B","final":false},
+  {"type":"translation","caption_id":"1","revision":1,"text":"Avant","language":"French","final":true},
+  {"type":"source","caption_id":"1","revision":2,"text":"C…","final":true},
+  {"type":"speaker","caption_id":"1","speaker_id":"2"},
+  {"type":"translation","caption_id":"1","revision":1,"text":"Late","language":"French","final":true},
+  {"type":"translation","caption_id":"1","revision":2,"text":"Après","language":"French","final":true},
+  {"type":"error","message":"Synthetic interruption"},
+  {"type":"interrupted"},
+  {"type":"end"}
+]

@@ -199,6 +199,7 @@ class Backend(Window):
             if self.task is not previous_task:
                 self.archiving = True
                 self.transcript_event({'type': 'begin', 'source': self.input.currentText(),
+                                       'targets': [] if self.extra['displayMode'] == 'Original' else self.extra['targets'],
                                        'date': datetime.now().strftime('%Y-%m-%d %H:%M')})
             else:
                 self.activity = 'idle'

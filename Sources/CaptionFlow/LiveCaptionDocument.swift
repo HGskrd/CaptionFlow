@@ -6,6 +6,7 @@ struct LiveCaptionDocument {
     let sessionID = UUID()
     struct Utterance {
         var id: String
+        var final: Bool
         var revision: Int
         var tokens: [CaptionToken]
     }
@@ -38,7 +39,10 @@ struct LiveCaptionDocument {
         let words = ProgressiveCaption.words(text)
         guard !words.isEmpty else { return }
         let index = utterances.firstIndex { $0.id == id }
-        if let index, revision < utterances[index].revision { return }
+        if let index {
+            let previous = utterances[index]
+            if revision < previous.revision || (revision == previous.revision && previous.final && !final) { return }
+        }
         if holdRevisions, let index, revision > utterances[index].revision, !final { return }
         let old = index.map { utterances[$0].tokens } ?? []
         // Preserve unchanged prefix/suffix identities, including punctuation-only
@@ -73,7 +77,7 @@ struct LiveCaptionDocument {
             let token = CaptionToken(id: nextID, text: word); nextID += 1; return token
         }
         if old != revised { lastChange = now; cleared = false }
-        let utterance = Utterance(id: id, revision: revision, tokens: revised)
+        let utterance = Utterance(id: id, final: final, revision: revision, tokens: revised)
         if let index { utterances[index] = utterance } else { utterances.append(utterance) }
         // Keep a previous translation readable while its next generation starts
         // again from one word. Commit a new generation only when complete.

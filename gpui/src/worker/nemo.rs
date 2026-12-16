@@ -198,10 +198,7 @@ impl AsrApi {
                 stream_finish: load_sym(lib, b"nemo_speech_asr_stream_finish\0")?,
                 stream_close: load_sym(lib, b"nemo_speech_asr_stream_close\0")?,
                 result_is_final: load_sym(lib, b"nemo_speech_asr_result_is_final\0")?,
-                result_audio_processed: load_sym(
-                    lib,
-                    b"nemo_speech_asr_result_audio_processed\0",
-                )?,
+                result_audio_processed: load_sym(lib, b"nemo_speech_asr_result_audio_processed\0")?,
                 result_alternative_count: load_sym(
                     lib,
                     b"nemo_speech_asr_result_alternative_count\0",
@@ -218,7 +215,9 @@ impl AsrApi {
         }
         let ptr = unsafe { (self.last_error)() };
         if !ptr.is_null() {
-            let msg = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+            let msg = unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned();
             if !msg.is_empty() {
                 return Err(msg);
             }
@@ -249,7 +248,9 @@ impl DiarApi {
         }
         let ptr = unsafe { (self.last_error)() };
         if !ptr.is_null() {
-            let msg = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+            let msg = unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned();
             if !msg.is_empty() {
                 return Err(msg);
             }
@@ -542,11 +543,10 @@ pub fn dominant_speaker(start: f64, end: f64, segments: &[DiarSegment]) -> Optio
     if scores.is_empty() || total <= 0.0 {
         return None;
     }
-    let (&best_speaker, &best_score) = scores.iter().max_by(|(a_id, a_score), (b_id, b_score)| {
-        a_score
-            .total_cmp(b_score)
-            .then_with(|| b_id.cmp(a_id))
-    })?;
+    let (&best_speaker, &best_score) =
+        scores.iter().max_by(|(a_id, a_score), (b_id, b_score)| {
+            a_score.total_cmp(b_score).then_with(|| b_id.cmp(a_id))
+        })?;
     if best_score / total >= 0.65 {
         Some(best_speaker.to_string())
     } else {
@@ -582,12 +582,14 @@ impl DiarShared {
     }
 }
 
+type SpeakerCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 pub struct LiveDiarization {
     tx: Mutex<Option<SyncSender<Vec<f32>>>>,
     disabled: Arc<AtomicBool>,
     shared: Arc<Mutex<DiarShared>>,
     emit_status: Arc<dyn Fn(&str) + Send + Sync>,
-    emit_speaker: Arc<dyn Fn(&str, &str) + Send + Sync>,
+    emit_speaker: SpeakerCallback,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -597,7 +599,7 @@ impl LiveDiarization {
         model_path: &Path,
         gpu: i32,
         emit_status: Arc<dyn Fn(&str) + Send + Sync>,
-        emit_speaker: Arc<dyn Fn(&str, &str) + Send + Sync>,
+        emit_speaker: SpeakerCallback,
     ) -> Result<Arc<Self>, String> {
         let resolved = model_path
             .canonicalize()
@@ -735,18 +737,23 @@ impl LiveDiarization {
         let Some(tx) = guard.as_ref() else {
             return;
         };
-        if let Err(TrySendError::Full(_)) = tx.try_send(frame.to_vec()) {
-            if !self.disabled.swap(true, Ordering::Relaxed) {
-                (self.emit_status)(
-                    "Speaker detection cannot keep up; captions continue without new speaker labels.",
-                );
-            }
+        if let Err(TrySendError::Full(_)) = tx.try_send(frame.to_vec())
+            && !self.disabled.swap(true, Ordering::Relaxed)
+        {
+            (self.emit_status)(
+                "Speaker detection cannot keep up; captions continue without new speaker labels.",
+            );
         }
     }
 
     pub fn register(&self, caption_id: &str, start: f64, end: f64) {
         let mut guard = self.shared.lock().unwrap();
-        if let Some(existing) = guard.ranges.iter_mut().rev().find(|(id, _, _)| id == caption_id) {
+        if let Some(existing) = guard
+            .ranges
+            .iter_mut()
+            .rev()
+            .find(|(id, _, _)| id == caption_id)
+        {
             existing.1 = start;
             existing.2 = end;
         } else {
@@ -798,7 +805,9 @@ mod tests {
     #[test]
     fn c_abi_struct_sizes_are_non_zero_and_aligned() {
         assert!(std::mem::size_of::<NemoAsrBackendConfig>() >= 12);
-        assert!(std::mem::size_of::<NemoAsrRecognizerConfig>() == 11 * std::mem::size_of::<usize>());
+        assert!(
+            std::mem::size_of::<NemoAsrRecognizerConfig>() == 11 * std::mem::size_of::<usize>()
+        );
         assert!(std::mem::size_of::<NemoDiarSegment>() >= 20);
     }
 }

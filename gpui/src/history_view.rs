@@ -11,6 +11,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct HistoryView {
     selection: Option<(Summary, Option<Arc<Transcript>>)>,
+    pending: Option<std::sync::mpsc::Receiver<std::io::Result<Arc<Transcript>>>>,
     copied: Option<String>,
     error: Option<String>,
 }
@@ -19,14 +20,39 @@ impl HistoryView {
     fn select(&mut self, summary: Summary) {
         self.copied = None;
         self.error = None;
-        let transcript = match HISTORY.lock().unwrap().open(&summary) {
-            Ok(transcript) => Some(transcript),
-            Err(error) => {
-                self.error = Some(format!("Could not read transcript. {error}"));
-                None
+        self.pending = Some(HISTORY.lock().unwrap().open(summary.clone()));
+        self.selection = Some((summary, None));
+    }
+    pub(crate) fn poll(&mut self, index_changed: bool) -> bool {
+        if index_changed {
+            let entries = HISTORY.lock().unwrap().entries.clone();
+            if self
+                .selection
+                .as_ref()
+                .is_none_or(|(s, _)| !entries.iter().any(|e| e.id == s.id))
+            {
+                *self = Self::default();
+                if let Some(first) = entries.first() {
+                    self.select(first.clone());
+                }
+                return true;
             }
+        }
+        let Some(rx) = &self.pending else {
+            return false;
         };
-        self.selection = Some((summary, transcript));
+        match rx.try_recv() {
+            Ok(Ok(t)) => {
+                if let Some((_, body)) = &mut self.selection {
+                    *body = Some(t)
+                }
+            }
+            Ok(Err(e)) => self.error = Some(format!("Could not read transcript. {e}")),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(_) => self.error = Some("History unavailable.".into()),
+        }
+        self.pending = None;
+        true
     }
 
     fn copy(&mut self, language: Option<&str>, cx: &mut Context<CaptionFlow>) {
@@ -122,7 +148,8 @@ impl CaptionFlow {
     ) {
         let detail = format!(
             "{} · {}\n\nThis permanently removes the transcript and its translations from History.",
-            summary.source, summary.date
+            summary.source,
+            display_date(&summary.date)
         );
         let response = window.prompt(
             PromptLevel::Warning,
@@ -134,27 +161,8 @@ impl CaptionFlow {
         let id = summary.id.clone();
         cx.spawn(async move |this, cx| {
             if matches!(response.await, Ok(1)) {
-                this.update(cx, |this, cx| {
-                    let result = HISTORY.lock().unwrap().delete(&id);
-                    if let Some(view) = &mut this.history_view {
-                        match result {
-                            Ok(next)
-                                if view
-                                    .selection
-                                    .as_ref()
-                                    .is_some_and(|(summary, _)| summary.id == id) =>
-                            {
-                                *view = HistoryView::default();
-                                if let Some(summary) = next {
-                                    view.select(summary);
-                                }
-                            }
-                            Ok(_) => {}
-                            Err(error) => {
-                                view.error = Some(format!("Could not delete transcript. {error}"))
-                            }
-                        }
-                    }
+                this.update(cx, |_, cx| {
+                    HISTORY.lock().unwrap().delete(id);
                     cx.notify();
                 })
                 .ok();
@@ -165,9 +173,13 @@ impl CaptionFlow {
 
     pub(crate) fn render_history(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.history_view.as_ref().expect("history is open");
-        let (entries, error) = {
+        let (entries, error, private) = {
             let history = HISTORY.lock().unwrap();
-            (history.entries.clone(), history.error.clone())
+            (
+                history.entries.clone(),
+                history.error.clone(),
+                history.private,
+            )
         };
         let has_entries = !entries.is_empty();
         let selection = view.selection.as_ref().map(|(summary, _)| summary);
@@ -185,7 +197,8 @@ impl CaptionFlow {
             .border_color(p.line)
             .bg(p.panel)
             .overflow_y_scroll()
-            .children(entries.into_iter().enumerate().map(|(index, summary)| {
+            .children(entries.iter().enumerate().map(|(index, summary)| {
+                let summary = summary.clone();
                 div()
                     .id(("history-entry", index))
                     .flex_none()
@@ -198,17 +211,18 @@ impl CaptionFlow {
                         p.card
                     })
                     .hover(move |style| style.bg(p.control_on))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(summary.source.clone()),
-                    )
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(
+                        if summary.incomplete {
+                            format!("{} · Incomplete", summary.source)
+                        } else {
+                            summary.source.clone()
+                        },
+                    ))
                     .child(
                         div()
                             .text_color(p.muted)
                             .text_size(px(12.))
-                            .child(summary.date.clone()),
+                            .child(display_date(&summary.date)),
                     )
                     .child(div().mt_1().truncate().child(summary.preview.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -283,6 +297,27 @@ impl CaptionFlow {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(
+                                Self::button(
+                                    "private-session",
+                                    if private {
+                                        "Next session · private"
+                                    } else {
+                                        "Next session · save"
+                                    },
+                                    private,
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |_, _, _, cx| {
+                                        let mut store = HISTORY.lock().unwrap();
+                                        store.private = !store.private;
+                                        store.version += 1;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
                             .when_some(selection.cloned(), |row, summary| {
                                 row.child(
                                     Self::button(
@@ -318,5 +353,26 @@ impl CaptionFlow {
                     .when(has_entries, |element| element.child(sidebar))
                     .child(detail),
             )
+    }
+}
+
+fn display_date(raw: &str) -> String {
+    if raw.len() == 10
+        && let Ok(seconds) = raw.parse::<i64>()
+        && let Ok(t) = jiff::Timestamp::from_second(seconds)
+    {
+        return t.strftime("%Y-%m-%d %H:%M UTC").to_string();
+    }
+    raw.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_dates_are_preserved_and_epoch_is_rendered() {
+        assert_eq!(display_date("Dec 1, 2025"), "Dec 1, 2025");
+        assert_eq!(display_date("1704067200"), "2024-01-01 00:00 UTC");
+        assert_eq!(display_date("not a date"), "not a date");
     }
 }

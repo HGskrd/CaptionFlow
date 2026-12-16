@@ -4,8 +4,6 @@
 //! `portable/common.py::doctor`, eliminating Python from model/runtime setup,
 //! SHA-256 verification, archive extraction, and native GPU doctor checks.
 
-#![allow(dead_code)]
-
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,31 +15,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub const NEMO_VERSION: &str = "0.3.0";
-pub const LLAMA_TAG: &str = "b12110";
-
-pub struct ModelSpec {
-    pub repo: &'static str,
-    pub revision: &'static str,
-    pub file: &'static str,
-    pub sha256: &'static str,
-}
-
-pub const NEMOTRON_MODEL: ModelSpec = ModelSpec {
-    repo: "nvidia/nemotron-3.5-asr-streaming-0.6b",
-    revision: "ea30d66debe3740a08b573244286791d423d6b3e",
-    file: "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
-    sha256: "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1",
-};
-
-pub const HY_MT2_MODEL: ModelSpec = ModelSpec {
-    repo: "tencent/Hy-MT2-1.8B-GGUF",
-    revision: "a0c709d9fac510f2c807aa3af52872340dc37a4a",
-    file: "Hy-MT2-1.8B-Q4_K_M.gguf",
-    sha256: "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
-};
-
-pub const COHERE_VERSION: &str = "0.6.0";
+pub use crate::catalog::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CohereModel {
@@ -60,8 +34,8 @@ impl CohereModel {
 
     pub fn from_repo(repo: &str) -> Option<Self> {
         match repo {
-            "CohereLabs/cohere-transcribe-2.0-nano" => Some(Self::Nano),
-            "CohereLabs/cohere-transcribe-2.0" => Some(Self::Full),
+            COHERE_NANO_ALIAS => Some(Self::Nano),
+            COHERE_FULL_ALIAS => Some(Self::Full),
             _ => None,
         }
     }
@@ -80,43 +54,22 @@ impl CohereModel {
         }
     }
 
-    fn weights(self) -> &'static ModelSpec {
+    pub fn weights(self) -> &'static ModelSpec {
         match self {
-            Self::Nano => &ModelSpec {
-                repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
-                revision: "e964315c3683c5c767418452ccce0819f455ac11",
-                file: "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
-                sha256: "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
-            },
-            Self::Full => &ModelSpec {
-                repo: "handy-computer/cohere-transcribe-2.0-gguf",
-                revision: "c5ee570b152bafdede71a08da15a10526d889209",
-                file: "cohere-transcribe-2.0-Q4_K_M.gguf",
-                sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
-            },
+            Self::Nano => &COHERE_NANO,
+            Self::Full => &COHERE_FULL,
         }
     }
 }
 
 fn cohere_archive() -> (&'static str, &'static str) {
-    match platform_key() {
-        "macos-aarch64" => (
-            "macos-arm64-metal",
-            "fd0449374270bf29e38669dbb503d9ab646b0ee6f04a6fff208f2e76c41bde2a",
-        ),
-        "macos-x86_64" => (
-            "macos-x86_64-cpu",
-            "0b5382a82b973c6d2bed58a6fb309af0eb863fc3296a220d5f548dc2c7c3967f",
-        ),
-        "windows-x86_64" => (
-            "windows-x86_64-cpu-vulkan",
-            "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f",
-        ),
-        _ => (
-            "linux-x86_64-cpu-vulkan",
-            "6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d",
-        ),
-    }
+    let target = match platform_key() {
+        "macos-aarch64" => "macos-arm64-metal",
+        "macos-x86_64" => "macos-x86_64-cpu",
+        "windows-x86_64" => "windows-x86_64-cpu-vulkan",
+        _ => "linux-x86_64-cpu-vulkan",
+    };
+    (target, cohere_runtime(target).expect("catalog target").1)
 }
 
 pub fn has_local_cohere_assets(roots: &[PathBuf], model: CohereModel) -> bool {
@@ -130,80 +83,10 @@ pub fn has_local_cohere_assets(roots: &[PathBuf], model: CohereModel) -> bool {
 }
 
 fn cohere_library(root: &Path, platform: &str) -> PathBuf {
-    let name = if cfg!(windows) {
-        "transcribe.dll"
-    } else if cfg!(target_os = "macos") {
-        "libtranscribe.dylib"
-    } else {
-        "libtranscribe.so"
-    };
+    let name = cohere_runtime(platform).expect("catalog target").0;
     root.join("runtimes")
         .join(format!("transcribe-{COHERE_VERSION}-{platform}"))
         .join(name)
-}
-
-pub const DIAR_MODEL: ModelSpec = ModelSpec {
-    repo: "nvidia/Nemotron-3-Diarization",
-    revision: "f667ed73aee57d40cc39428eb768b4fd87a0a29e",
-    file: "Nemotron-3-Diarization.q8_0.gguf",
-    sha256: "08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1",
-};
-
-pub fn nemo_hash(key: &str) -> Option<&'static str> {
-    match key {
-        "macos-aarch64-metal" => {
-            Some("2b972ed8b5dba07492212acf8cb75cbf34ecb141198ffa1997febe84b7c4d9ed")
-        }
-        "macos-aarch64-cpu" => {
-            Some("2c3a7a719b778daeb14f147e011891f16e4b2ac62388d8b8d8b365cc2eebdf15")
-        }
-        "macos-x86_64-cpu" => {
-            Some("97e98aa5eb82dffa4f513f26336b5301d792c9fb43f720ac8f9520a0e92ffe3f")
-        }
-        "windows-x86_64-cpu" => {
-            Some("4ed9740e361e4653f56c3dce7d1e81883a1c8b831c1bd7d01567fff1130b5b05")
-        }
-        "windows-x86_64-vulkan" => {
-            Some("72b3b8b41bfe2be0320eff4e9d310594e4f99deefcde4a157799a039656963ce")
-        }
-        "linux-x86_64-cpu" => {
-            Some("255f12b722ab15b2a38a51cf125d56e3fa97058b528f7e895b39d6a473deb06e")
-        }
-        "linux-x86_64-vulkan" => {
-            Some("2a8b2ca4610b6ea5d659ba10794526f6e5a77fb1623d52c35272a9fd1f74abac")
-        }
-        _ => None,
-    }
-}
-
-pub fn llama_asset(key: &str) -> Option<(&'static str, &'static str)> {
-    match key {
-        "linux-x86_64-cpu" => Some((
-            "ubuntu-x64.tar.gz",
-            "368227edcc229be5f9bed16a2223d79b5e41d0ac2e19bcf5825e82291c060e55",
-        )),
-        "linux-x86_64-vulkan" => Some((
-            "ubuntu-vulkan-x64.tar.gz",
-            "a5d741940956ec62e8783aee7e5a4c7c761af867d6f027c3277a51e1a3ac59b0",
-        )),
-        "macos-x86_64-cpu" => Some((
-            "macos-x64.tar.gz",
-            "c8094268b6bf62f4998f0e45656fd9f5e2d4afb6b1cd0044d761db64be1dd47d",
-        )),
-        "macos-aarch64" => Some((
-            "macos-arm64.tar.gz",
-            "4f5b8de12e0b9516658ca6a5764c6ffb3d7c659c3dd538556b1413c7b4050662",
-        )),
-        "windows-x86_64-cpu" => Some((
-            "win-cpu-x64.zip",
-            "98901e327c252875accaf2d1bf364e10e868843b0b63468baad1aa945cdc5da2",
-        )),
-        "windows-x86_64-vulkan" => Some((
-            "win-vulkan-x64.zip",
-            "9732a5e48887ca54d0bfe4af4324dc85fd56cd8cda19b52df3542fa6ebe6874f",
-        )),
-        _ => None,
-    }
 }
 
 pub fn platform_key() -> &'static str {
@@ -218,7 +101,11 @@ pub fn platform_key() -> &'static str {
     }
 }
 
-pub fn has_local_nemotron_assets(search_roots: &[PathBuf], backend: &str, translation: bool) -> bool {
+pub fn has_local_nemotron_assets(
+    search_roots: &[PathBuf],
+    backend: &str,
+    translation: bool,
+) -> bool {
     let plat = platform_key();
     let key = format!("{plat}-{backend}");
     if nemo_hash(&key).is_none() {
@@ -293,11 +180,18 @@ pub fn seed_bundled_data(app_root: &Path, destination: &Path) {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
+    hash_cancellable(path, &AtomicBool::new(false))
+}
+
+pub fn hash_cancellable(path: &Path, cancelled: &AtomicBool) -> Result<String, String> {
     let mut file =
         File::open(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Stopped".into());
+        }
         let n = file
             .read(&mut buf)
             .map_err(|e| format!("Read error on {}: {e}", path.display()))?;
@@ -330,10 +224,7 @@ pub fn download_verified(
         fs::create_dir_all(parent)
             .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     }
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("asset");
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("asset");
     if path.exists() {
         progress(&format!("Verifying {file_name}…"));
         if sha256_file(path)? == expected_sha256 {
@@ -378,7 +269,14 @@ pub fn download_verified(
             return Ok(path.to_path_buf());
         }
         let _ = fs::remove_file(&partial);
-        return download_verified(url, path, expected_sha256, allow_network, cancelled, progress);
+        return download_verified(
+            url,
+            path,
+            expected_sha256,
+            allow_network,
+            cancelled,
+            progress,
+        );
     }
     if status != 200 && status != 206 {
         return Err(format!("Download of {file_name} returned HTTP {status}"));
@@ -598,10 +496,7 @@ fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn doctor(config: &Value) -> Result<Value, String> {
-    if config.get("speech_backend").and_then(Value::as_str) != Some("nemo") {
-        return Ok(json!({"requested": "non_nemo", "placement": "not_probed"}));
-    }
+pub fn doctor_command(config: &Value) -> Result<Command, String> {
     let sdk = config
         .get("native_sdk")
         .and_then(Value::as_str)
@@ -622,17 +517,11 @@ pub fn doctor(config: &Value) -> Result<Value, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed running nemo-speech doctor: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "nemo-speech doctor failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let raw: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Invalid doctor JSON: {e}"))?;
+    Ok(cmd)
+}
+
+pub fn validate_doctor(config: &Value, stdout: &[u8]) -> Result<Value, String> {
+    let raw: Value = serde_json::from_slice(stdout).map_err(|_| "Invalid doctor JSON")?;
     let backend = config
         .get("native_backend")
         .and_then(Value::as_str)
@@ -641,7 +530,9 @@ pub fn doctor(config: &Value) -> Result<Value, String> {
     if features["backend_cuda"].as_bool() != Some(false) {
         return Err("Expected a verified CUDA-free native runtime".into());
     }
-    let backend_flag = features[format!("backend_{backend}")].as_bool().unwrap_or(false);
+    let backend_flag = features[format!("backend_{backend}")]
+        .as_bool()
+        .unwrap_or(false);
     let accel = raw["accelerator_available"].as_bool().unwrap_or(false);
     if backend != "cpu" && (!backend_flag || !accel) {
         return Err(format!(
@@ -683,8 +574,8 @@ pub fn install_nemotron(
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let plat = platform_key();
     let key = format!("{plat}-{backend}");
-    let expected_nemo = nemo_hash(&key)
-        .ok_or_else(|| format!("No pinned CUDA-free NeMo runtime for {key}"))?;
+    let expected_nemo =
+        nemo_hash(&key).ok_or_else(|| format!("No pinned CUDA-free NeMo runtime for {key}"))?;
     let ext = if key.starts_with("windows") {
         "zip"
     } else {
@@ -836,6 +727,36 @@ pub fn install_cohere(
     }))
 }
 
+/// Keep the verified speech configuration usable when optional translation assets fail.
+/// Dictation needs its requested output language and must fail closed.
+pub fn configure_translation(
+    cfg: &mut Value,
+    root: &Path,
+    backend: &str,
+    allow_network: bool,
+    cancelled: &AtomicBool,
+    progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(), String> {
+    let sdk = cfg["native_sdk"]
+        .as_str()
+        .filter(|_| cfg["speech_backend"] == "nemo")
+        .map(Path::new);
+    match install_translation(root, backend, sdk, allow_network, cancelled, progress) {
+        Ok((model, server)) => {
+            cfg["translation_model"] = json!(model);
+            cfg["llama_server"] = json!(server);
+        }
+        Err(e) if cancelled.load(Ordering::Relaxed) || cfg["dictation"] == true => return Err(e),
+        Err(e) => {
+            cfg["translation_warning"] = json!(format!(
+                "Translation unavailable. Original captions continue. {e}"
+            ));
+            cfg["targets"] = json!([]);
+        }
+    }
+    Ok(())
+}
+
 pub fn install_translation(
     root: &Path,
     backend: &str,
@@ -945,7 +866,14 @@ mod tests {
         let expected = sha256_file(&file).unwrap();
         let cancel = AtomicBool::new(false);
 
-        let ok = download_verified("https://example.invalid/x", &file, &expected, false, &cancel, &|_| {});
+        let ok = download_verified(
+            "https://example.invalid/x",
+            &file,
+            &expected,
+            false,
+            &cancel,
+            &|_| {},
+        );
         assert!(ok.is_ok());
 
         let bad = download_verified(
@@ -1015,5 +943,38 @@ mod tests {
         assert_eq!(fs::read(dst.join("models/a.gguf")).unwrap(), b"ok");
         assert!(!dst.join("models/b.gguf.partial").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_translation_preserves_speech_except_for_dictation() {
+        let dir = temp_dir("translation-offline");
+        let cancel = AtomicBool::new(false);
+        let mut cfg = json!({"speech_model":"local","targets":["French"]});
+        configure_translation(&mut cfg, &dir, "cpu", false, &cancel, &|_| {}).unwrap();
+        assert_eq!(cfg["speech_model"], "local");
+        assert_eq!(cfg["targets"], json!([]));
+        assert!(cfg["translation_warning"].is_string());
+        cfg["dictation"] = json!(true);
+        assert!(configure_translation(&mut cfg, &dir, "cpu", false, &cancel, &|_| {}).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod compute_tests {
+    use super::*;
+    #[test]
+    fn explicit_gpu_requires_a_matching_device_and_cpu_is_separate() {
+        let report = json!({"features":{"backend_cuda":false,"backend_vulkan":true},"accelerator_available":true,
+            "devices":[{"type":"gpu","index":0}]});
+        let bytes = serde_json::to_vec(&report).unwrap();
+        let mut cfg = json!({"native_backend":"vulkan","gpu":1});
+        assert!(validate_doctor(&cfg, &bytes).is_err());
+        cfg["gpu"] = json!(0);
+        assert!(validate_doctor(&cfg, &bytes).is_ok());
+        cfg["native_backend"] = json!("cpu");
+        assert!(validate_doctor(&cfg, &bytes).is_err());
+        cfg["gpu"] = json!(-1);
+        assert!(validate_doctor(&cfg, &bytes).is_ok());
     }
 }

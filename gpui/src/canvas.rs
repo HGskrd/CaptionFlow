@@ -14,6 +14,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct PresentationState {
+    snapshot: Option<std::sync::Arc<crate::document::LiveState>>,
     session: u64,
     modes: Vec<String>,
     layouts: HashMap<String, CaptionLineLayout>,
@@ -68,10 +69,9 @@ fn render_line(
         .h(px(line_height))
         .flex_none()
         .line_height(px(line_height))
-        .when_some(
-            speaker.filter(|s| !s.is_empty()),
-            |el, speaker| el.text_color(speaker_color(speaker, light_background)),
-        )
+        .when_some(speaker.filter(|s| !s.is_empty()), |el, speaker| {
+            el.text_color(speaker_color(speaker, light_background))
+        })
         .children(row.words.iter().map(|word| {
             let id = format!("{key}/{}", word.id);
             let element = div()
@@ -179,9 +179,10 @@ impl CaptionFlow {
             underline: None,
             strikethrough: None,
         };
-        let sample = window
-            .text_system()
-            .shape_line("Ag".into(), px(font_size), &[sample_run], None);
+        let sample =
+            window
+                .text_system()
+                .shape_line("Ag".into(), px(font_size), &[sample_run], None);
         let measured_line_height =
             (f32::from(sample.ascent) + f32::from(sample.descent)).ceil() + 5.0;
         let line_height = measured_line_height.max((font_size * 1.2).ceil());
@@ -219,7 +220,19 @@ impl CaptionFlow {
             .max(1);
         let font_key = format!("{family}:{font_size}");
 
-        let live = LIVE.lock().unwrap();
+        let (live, locked) = {
+            let current = LIVE.lock().unwrap();
+            let locked = Instant::now();
+            let cache = &mut self.presentation.snapshot;
+            if cache
+                .as_ref()
+                .is_none_or(|s| s.version != current.version || s.session_id != current.session_id)
+            {
+                *cache = Some(std::sync::Arc::new(current.clone()));
+            }
+            (cache.as_ref().unwrap().clone(), locked)
+        };
+        crate::frame_metrics::snapshot(window, locked);
         let session = live.session_id;
         let modes: Vec<String> = lane_specs
             .iter()
@@ -307,25 +320,22 @@ impl CaptionFlow {
                 if !text.is_empty() {
                     all_empty = false;
                 }
-                let cap = capacity.min(3).max(1);
+                let cap = capacity.clamp(1, 3);
                 let lines = super::captions::page(&text, usable, cap, measure);
                 rendered.push(
                     pane.flex()
                         .flex_col()
                         .justify_center()
                         .overflow_hidden()
-                        .child(
-                            div()
-                                .h(px(cap as f32 * line_height))
-                                .flex_none()
-                                .children(lines.into_iter().map(|line| {
-                                    div()
-                                        .h(px(line_height))
-                                        .line_height(px(line_height))
-                                        .whitespace_nowrap()
-                                        .child(line)
-                                })),
-                        )
+                        .child(div().h(px(cap as f32 * line_height)).flex_none().children(
+                            lines.into_iter().map(|line| {
+                                div()
+                                    .h(px(line_height))
+                                    .line_height(px(line_height))
+                                    .whitespace_nowrap()
+                                    .child(line)
+                            }),
+                        ))
                         .into_any_element(),
                 );
             } else {
@@ -336,6 +346,7 @@ impl CaptionFlow {
                     live.translations.get(lang).unwrap_or(&empty_doc)
                 };
 
+                let stale = doc.stale_ids();
                 let layout = self.presentation.layouts.entry(id.clone()).or_default();
                 layout.update(doc, mode, usable, line_height, &font_key, measure);
 
@@ -402,6 +413,7 @@ impl CaptionFlow {
                                     animate,
                                     light_background,
                                 )
+                                .when(stale.contains(&row.caption_id), |line| line.opacity(0.65))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -477,12 +489,14 @@ impl CaptionFlow {
                                                 !paused,
                                                 p,
                                             )
-                                            .on_click(cx.listener({
-                                                let id = id.clone();
-                                                move |this, _, _, cx| {
-                                                    this.back_to_live(Some(&id), cx)
-                                                }
-                                            })),
+                                            .on_click(
+                                                cx.listener({
+                                                    let id = id.clone();
+                                                    move |this, _, _, cx| {
+                                                        this.back_to_live(Some(&id), cx)
+                                                    }
+                                                }),
+                                            ),
                                         ),
                                 )
                             })
@@ -538,6 +552,7 @@ impl CaptionFlow {
                             animate,
                             light_background,
                         )
+                        .when(stale.contains(&row.caption_id), |line| line.opacity(0.65))
                         .absolute()
                         .left_0()
                         .top(px(top));
@@ -608,7 +623,6 @@ impl CaptionFlow {
                 );
             }
         }
-        drop(live);
 
         self.presentation
             .motions

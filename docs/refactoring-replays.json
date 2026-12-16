@@ -1,0 +1,362 @@
+{
+  "baseline": "c7e9f2f",
+  "device": "Apple M4 Pro",
+  "workers": {
+    "baseline": "2c8c5dc86307cbfabc24840885ba7a770829d7f4bcb97064c85eafff1998f3af",
+    "candidate": "4ab8fa929f55f7b4d280ad4575f83038422c3342adac4ffc7e01a8b20415e1ab"
+  },
+  "profiles": [
+    {
+      "inputs": {
+        "host": "arm64",
+        "os": "Darwin",
+        "os_release": "27.2.0",
+        "provider": "metal",
+        "model_sha256": "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1",
+        "settings_sha256": "08dd80550cb62baafa766cbb22ab263325a626e9af2e27af3d8e471c7ee04003",
+        "targets": [],
+        "runner_sha256": "dee5215a40e062921f3773933cafc5fdfb71f2505069bcd4460524a720982f1e",
+        "check_sha256": "d17f0c262eed8e07d1cdbe14490023e1cf6cd6cd3b41fca7904c542ba2480bd2",
+        "metrics_sha256": "2c6e667013ce4a8a2f4060de059e0c1b6472b8b48cce09320f15a146f8d9548a"
+      },
+      "results": [
+        {
+          "scenario": "synthetic",
+          "fixture_sha256": "d5d6ee2f65e9ce173d800be4b31e778697ef7cb1d727d17690f65ced8915dd79",
+          "baseline": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 0,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.11111,
+              "first_text_seconds": 0.63,
+              "source_final_lag_p95": 0.04585,
+              "stop_seconds": 0.0189,
+              "peak_sampled_rss_bytes": 434601984,
+              "first_word_stabilization_p95": 5.22334,
+              "normalized_erasure": 1.01031
+            },
+            "source_p95_range_seconds": [
+              0.04432,
+              0.04998
+            ]
+          },
+          "candidate": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 0,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.11111,
+              "first_text_seconds": 0.624,
+              "source_final_lag_p95": 0.04541,
+              "stop_seconds": 0.0317,
+              "peak_sampled_rss_bytes": 438255616,
+              "first_word_stabilization_p95": 5.22246,
+              "normalized_erasure": 1.01031
+            },
+            "source_p95_range_seconds": [
+              0.04169,
+              0.04704
+            ]
+          }
+        },
+        {
+          "scenario": "call-turns",
+          "fixture_sha256": "7e6370c4674918d7ea43b2d0f8990d5df82a3676b577783f86971077d06a0f91",
+          "baseline": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 0,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.07143,
+              "first_text_seconds": 0.632,
+              "source_final_lag_p95": 0.04797,
+              "stop_seconds": 0.0361,
+              "peak_sampled_rss_bytes": 434372608,
+              "first_word_stabilization_p95": 9.61622,
+              "normalized_erasure": 1.01875
+            },
+            "source_p95_range_seconds": [
+              0.0413,
+              0.05427
+            ]
+          },
+          "candidate": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 0,
+            "worst_backlog_seconds": 1.2,
+            "medians": {
+              "word_error_rate": 0.07143,
+              "first_text_seconds": 0.644,
+              "source_final_lag_p95": 0.05637,
+              "stop_seconds": 0.086,
+              "peak_sampled_rss_bytes": 438435840,
+              "first_word_stabilization_p95": 9.62288,
+              "normalized_erasure": 1.01875
+            },
+            "source_p95_range_seconds": [
+              0.0433,
+              3.65258
+            ]
+          }
+        },
+        {
+          "scenario": "call-overlap",
+          "fixture_sha256": "f4185cbe378a67e1d0bee7a8afeb295a0933f0498f9c148b17a998b4fc3b8da0",
+          "baseline": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 0,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.42857,
+              "first_text_seconds": 0.626,
+              "source_final_lag_p95": 0.05012,
+              "stop_seconds": 0.033,
+              "peak_sampled_rss_bytes": 434307072,
+              "first_word_stabilization_p95": 6.02315,
+              "normalized_erasure": 1.01031
+            },
+            "source_p95_range_seconds": [
+              0.03988,
+              0.11217
+            ]
+          },
+          "candidate": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 0,
+            "worst_backlog_seconds": 0.2,
+            "medians": {
+              "word_error_rate": 0.42857,
+              "first_text_seconds": 0.68,
+              "source_final_lag_p95": 0.04244,
+              "stop_seconds": 0.0364,
+              "peak_sampled_rss_bytes": 438288384,
+              "first_word_stabilization_p95": 5.95955,
+              "normalized_erasure": 1.01031
+            },
+            "source_p95_range_seconds": [
+              0.03955,
+              0.05641
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "inputs": {
+        "host": "arm64",
+        "os": "Darwin",
+        "os_release": "27.2.0",
+        "provider": "metal",
+        "model_sha256": "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1",
+        "settings_sha256": "74665d4ac29969abf72fd93e5e2ee85b064656ba288f18c29f83ff1f90a82e3e",
+        "targets": [
+          "English"
+        ],
+        "runner_sha256": "dee5215a40e062921f3773933cafc5fdfb71f2505069bcd4460524a720982f1e",
+        "check_sha256": "d17f0c262eed8e07d1cdbe14490023e1cf6cd6cd3b41fca7904c542ba2480bd2",
+        "metrics_sha256": "2c6e667013ce4a8a2f4060de059e0c1b6472b8b48cce09320f15a146f8d9548a",
+        "translation_sha256": "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
+        "server_sha256": "e7e3c60a5e612460d095bfd219047040d6bb9d0b56466aae30a480980b676959"
+      },
+      "results": [
+        {
+          "scenario": "synthetic",
+          "fixture_sha256": "d5d6ee2f65e9ce173d800be4b31e778697ef7cb1d727d17690f65ced8915dd79",
+          "baseline": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 5,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.11111,
+              "first_text_seconds": 0.63,
+              "source_final_lag_p95": 0.04236,
+              "translation_final_lag_p95": 0.33242,
+              "stop_seconds": 0.0724,
+              "peak_sampled_rss_bytes": 1841610752,
+              "first_word_stabilization_p95": 5.21261,
+              "normalized_erasure": 1.01031
+            },
+            "source_p95_range_seconds": [
+              0.04016,
+              0.05226
+            ]
+          },
+          "candidate": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 5,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.11111,
+              "first_text_seconds": 0.63,
+              "source_final_lag_p95": 0.04054,
+              "translation_final_lag_p95": 0.31951,
+              "stop_seconds": 0.0687,
+              "peak_sampled_rss_bytes": 1848082432,
+              "first_word_stabilization_p95": 5.21381,
+              "normalized_erasure": 1.01031
+            },
+            "source_p95_range_seconds": [
+              0.04023,
+              0.04273
+            ]
+          }
+        },
+        {
+          "scenario": "call-turns",
+          "fixture_sha256": "7e6370c4674918d7ea43b2d0f8990d5df82a3676b577783f86971077d06a0f91",
+          "baseline": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 5,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.07143,
+              "first_text_seconds": 0.63,
+              "source_final_lag_p95": 0.07263,
+              "translation_final_lag_p95": 0.70671,
+              "stop_seconds": 0.1172,
+              "peak_sampled_rss_bytes": 1841512448,
+              "first_word_stabilization_p95": 9.63953,
+              "normalized_erasure": 1.01875
+            },
+            "source_p95_range_seconds": [
+              0.06187,
+              0.08502
+            ]
+          },
+          "candidate": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 5,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.07143,
+              "first_text_seconds": 0.624,
+              "source_final_lag_p95": 0.07164,
+              "translation_final_lag_p95": 0.6705,
+              "stop_seconds": 0.1192,
+              "peak_sampled_rss_bytes": 1847836672,
+              "first_word_stabilization_p95": 9.64988,
+              "normalized_erasure": 1.01875
+            },
+            "source_p95_range_seconds": [
+              0.07068,
+              0.08148
+            ]
+          }
+        },
+        {
+          "scenario": "call-overlap",
+          "fixture_sha256": "f4185cbe378a67e1d0bee7a8afeb295a0933f0498f9c148b17a998b4fc3b8da0",
+          "baseline": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 5,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.42857,
+              "first_text_seconds": 0.627,
+              "source_final_lag_p95": 0.04076,
+              "translation_final_lag_p95": 0.32299,
+              "stop_seconds": 0.0744,
+              "peak_sampled_rss_bytes": 1845248000,
+              "first_word_stabilization_p95": 6.0175,
+              "normalized_erasure": 1.01031
+            },
+            "source_p95_range_seconds": [
+              0.04036,
+              0.04232
+            ]
+          },
+          "candidate": {
+            "runs": 5,
+            "finals": 5,
+            "translations": 5,
+            "worst_backlog_seconds": 0,
+            "medians": {
+              "word_error_rate": 0.42857,
+              "first_text_seconds": 0.629,
+              "source_final_lag_p95": 0.0412,
+              "translation_final_lag_p95": 0.33497,
+              "stop_seconds": 0.1174,
+              "peak_sampled_rss_bytes": 1849491456,
+              "first_word_stabilization_p95": 6.01578,
+              "normalized_erasure": 1.01031
+            },
+            "source_p95_range_seconds": [
+              0.04052,
+              0.05459
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "implementation_tree_excluding_refactoring_docs": "e6679e0df428fa0c31bb0af6e293e6c097558f95",
+  "soak_before_final_extraction": {
+    "status": "passed",
+    "elapsed": 3600.14,
+    "audio_seconds": 3600.0,
+    "fixture_passes": 580,
+    "source_finals": 581,
+    "matched_translations": 0,
+    "targets": [],
+    "peak_backlog": 5.0,
+    "peak_sampled_rss_bytes": 459407360,
+    "sequence": 17402
+  },
+  "macos_preview": [
+    {
+      "arch": "arm64",
+      "app": "CaptionFlow Offline.app",
+      "frames": 76,
+      "updates": 20,
+      "event_to_next_frame_p95_us": 47107,
+      "live_lock_p95_us": 7
+    },
+    {
+      "arch": "arm64",
+      "app": "CaptionFlow.app",
+      "frames": 29,
+      "updates": 13,
+      "event_to_next_frame_p95_us": 50005,
+      "live_lock_p95_us": 6
+    },
+    {
+      "arch": "x86_64",
+      "app": "CaptionFlow Offline.app",
+      "frames": 24,
+      "updates": 11,
+      "event_to_next_frame_p95_us": 58051,
+      "live_lock_p95_us": 24
+    },
+    {
+      "arch": "x86_64",
+      "app": "CaptionFlow.app",
+      "frames": 52,
+      "updates": 20,
+      "event_to_next_frame_p95_us": 51872,
+      "live_lock_p95_us": 49
+    }
+  ],
+  "local_artifact_sha256": {
+    "CaptionFlow-Linux-x86_64-Offline.AppImage": "ed476ca84e769b69a93bcb95a72e47144bae97700a857f83948cf10ffbed43d2",
+    "CaptionFlow-Linux-x86_64.AppImage": "b315327cacd38bce2f8445ad0a89ebd597e7a6e3da4338d7988c02d46b8f9915",
+    "CaptionFlow-Linux-x86_64.tar.gz": "01bd0db55fdf267b1766077cf534c2e2f016bcc81436c227a7f633f0b6e4cf71",
+    "CaptionFlow-macOS-arm64-Offline.dmg": "bbf15e7b87606bc5167c6142bf99d3a7a695401362b0cfcf99bf04dc75d3d276",
+    "CaptionFlow-macOS-arm64.dmg": "e308150a727e0ef7a5318c978dc75f965d1b468d90c03831c41c16c7b48573af",
+    "CaptionFlow-macOS-x86_64-Offline.dmg": "99c991e41b7103197423af7151dc88169209a4c3f0a9d2614ac47d63ee1410f6",
+    "CaptionFlow-macOS-x86_64.dmg": "f0c83742d2ab6b2b8d88f658fdc4fc793052d2a185a8bb2aea6e2e4b1d1e6e2a",
+    "CaptionFlow-Setup-Cohere-Offline-x64.exe": "30a2b1e167aaf3f1590df812ea516ebc8341ce90824b0da93c0d7edf1bac18a7"
+  },
+  "macos_rebuilt_arm64_worker_sha256": "8cfd1b889d2c11ee15c8746411ba8732bebc0d646bc8198c29c232b2608f1f6d"
+}

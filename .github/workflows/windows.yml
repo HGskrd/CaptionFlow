@@ -50,7 +50,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Unknown source build' }
           git fetch origin $source --depth=1
           if ($LASTEXITCODE -ne 0) { throw 'Cannot verify source commit' }
-          git diff --exit-code $source HEAD -- gpui/src gpui/Cargo.toml gpui/Cargo.lock portable/resources/CaptionFlow.ico Sources/CaptionFlow/Resources/worker/release.json
+          git diff --exit-code $source HEAD -- gpui/src gpui/build.rs Sources/CaptionFlow/Resources/worker/catalog.json gpui/Cargo.toml gpui/Cargo.lock portable/resources/CaptionFlow.ico Sources/CaptionFlow/Resources/worker/release.json
           if ($LASTEXITCODE -ne 0) { throw 'GPUI inputs changed; a new build is required' }
       - uses: actions/download-artifact@v8.0.2
         if: inputs.gpui_run != ''
@@ -66,6 +66,9 @@ jobs:
         env:
           COHERE_OFFLINE: ${{ inputs.cohere_offline }}
         run: |
+          python ../scripts/build-audio.py --cc gcc
+          if ($LASTEXITCODE -ne 0) { throw 'Mixer build failed' }
+          $env:CAPTIONFLOW_AUDIO_LIB = (Resolve-Path ../portable/caption_audio.dll).Path
           rustup toolchain install 1.98.0 --profile minimal
           if ($env:COHERE_OFFLINE -eq 'true') {
             cargo +1.98.0 test --release --locked

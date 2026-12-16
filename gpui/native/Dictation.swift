@@ -312,7 +312,8 @@ final class Dictation {
     private func archive(_ session: Session) {
         guard !session.parts.isEmpty else { return }
         let label = DateFormatter.localizedString(from: session.date, dateStyle: .medium, timeStyle: .short)
-        state.onTranscriptEvent?(["type": "begin", "source": "Dictation", "date": label])
+        state.onTranscriptEvent?(["type": "begin", "source": "Dictation", "date": label,
+                                  "targets": [session.translationLanguage].compactMap { $0 }])
         state.onTranscriptEvent?(["type": "source", "caption_id": "dictation", "revision": 1,
                                   "text": session.original, "final": true])
         let translation = session.translation

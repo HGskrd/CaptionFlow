@@ -13,6 +13,7 @@ import time
 import wave
 
 from ds_store import DSStore
+from release_matrix import PACKAGES, verify_tree
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('image', type=Path)
@@ -51,7 +52,9 @@ with tempfile.TemporaryDirectory(prefix=f'captionflow-install-{args.arch}-') as 
     subprocess.run(['/Library/Developer/CommandLineTools/usr/bin/lipo', str(app/'Contents/MacOS/CaptionFlowGPUI'),
                     '-verify_arch', args.arch], check=True)
     info = plistlib.loads((app/'Contents/Info.plist').read_bytes())
-    expected_minimum = '26.0' if args.arch == 'arm64' and not args.offline else '14.0'
+    name = f"CaptionFlow-macOS-{args.arch}" + ("-Offline" if args.offline else "") + ".dmg"
+    verify_tree(app, name)
+    expected_minimum = PACKAGES[name].minimum_os
     assert info['LSMinimumSystemVersion'] == expected_minimum, info
     assert (app/'Contents/Resources/CaptionFlow.icns').is_file()
     python = app/'Contents/Resources/python/bin/python3'

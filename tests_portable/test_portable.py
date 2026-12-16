@@ -134,6 +134,48 @@ class ServiceTests(unittest.TestCase):
         if token:headers['Authorization']='Bearer '+token
         request=urllib.request.Request(self.url+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method=method)
         with urllib.request.urlopen(request) as response:return json.load(response)
+    def test_shared_diagnostic_and_expiry(self):
+        token = self.request('/v1/enroll', {'consent_version': 1})['token']
+        body = json.loads((ROOT / "docs/fixtures/diagnostic.json").read_text())
+        self.request('/v1/diagnostics', body, token)
+        for extra in ({"new_field": True}, {"schema": True}, {"metrics": [{"text": "x"}]},
+                      {"hardware": {"devices": [{"Speech_Model_Path": "x"}]}}):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.request('/v1/diagnostics', {**body, **extra}, token)
+            self.assertEqual(err.exception.code, 400)
+        with server.connection() as conn:
+            conn.execute("UPDATE reports SET received=1")
+            server.expire_before(conn, 1 + 30*86400)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0], 1)
+            server.expire_before(conn, 2 + 30*86400)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0], 0)
+
+    def test_revoke_in_flight_discards_receipt_and_remaining_batches(self):
+        client = feedback.Feedback(self.temp.name)
+        client.consent(True)
+        started, resume = threading.Event(), threading.Event()
+        real_open = urllib.request.urlopen
+        batches = []
+        def block(req, **kw):
+            response = real_open(req, **kw)
+            if req.full_url.endswith('/reports'):
+                batches.append(req)
+                started.set()
+                resume.wait(3)
+            return response
+        with patch.object(feedback, "BASE_URL", self.url), patch("urllib.request.urlopen", block):
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor() as pool:
+                work = pool.submit(client.upload, {"run_id":"test","trials":[{"id":str(i)} for i in range(51)]})
+                self.assertTrue(started.wait(3))
+                client.revoke()
+                resume.set()
+                with self.assertRaises(PermissionError):
+                    work.result()
+        self.assertEqual(len(batches), 1)
+        self.assertNotIn("uploaded_trials", client.state)
+        self.assertEqual(feedback.public_report({"nested":[{"TeXt":"x"}]}), {"nested":[{}]})
+
     def test_enroll_upload_dedup_delete_and_no_public_read(self):
         token=self.request('/v1/enroll',{'consent_version':1})['token']
         payload={'schema':1,'app_version':'test','report':{'trials':[]}}
@@ -260,3 +302,24 @@ class InstalledReleaseTests(unittest.TestCase):
                 self.assertIsNone(client.check_update())
                 release["version"] = "99.0.0"
                 self.assertEqual(client.check_update(), release)
+
+class SharedContractTests(unittest.TestCase):
+    def test_caption_revision_fixture(self):
+        from caption_display import CaptionDocument
+        doc = CaptionDocument()
+        visible = []
+        for event in json.loads((ROOT / "docs/fixtures/session.json").read_text()):
+            if event["type"] == "source":
+                doc.update(event["text"], event["caption_id"], event["revision"], event["final"])
+                visible.append("".join(t.text for t in doc.entries[0]["tokens"]))
+        self.assertEqual(visible, ["A", "A", "C…"])
+
+    def test_diagnostic_fixture(self):
+        body = json.loads((ROOT / "docs/fixtures/diagnostic.json").read_text())
+        with tempfile.TemporaryDirectory() as root:
+            client = feedback.Feedback(root)
+            client.consent(True)
+            client.state["token"] = "test"
+            with patch.object(feedback, "VERSION", "test"), patch.object(client, "request") as request:
+                client.diagnostic(body["hardware"], "startup")
+                request.assert_called_once_with("/v1/diagnostics", body)

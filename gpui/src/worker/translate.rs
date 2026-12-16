@@ -5,7 +5,8 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::sync::atomic::AtomicI32;
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read},
@@ -13,10 +14,10 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 #[cfg(unix)]
@@ -96,26 +97,10 @@ fn parse_offloaded_layers(line: &str) -> Option<u32> {
     }
 }
 
-fn generate_secret() -> String {
+fn generate_secret() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    let mut filled = false;
-    #[cfg(unix)]
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        if f.read_exact(&mut bytes).is_ok() {
-            filled = true;
-        }
-    }
-    if !filled {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let mut hasher = Sha256::new();
-        hasher.update(now.as_nanos().to_le_bytes());
-        hasher.update(std::process::id().to_le_bytes());
-        hasher.update((&bytes as *const _ as usize).to_le_bytes());
-        bytes.copy_from_slice(&hasher.finalize());
-    }
-    URL_SAFE_NO_PAD.encode(bytes)
+    getrandom::fill(&mut bytes).map_err(|_| "Could not initialize local translation session")?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 #[derive(Debug, Clone)]
@@ -232,10 +217,7 @@ mod win_job {
 }
 
 impl LlamaTranslator {
-    pub fn start(
-        cfg: &LlamaConfig,
-        emit_translation: EmitTranslationFn,
-    ) -> Result<Self, String> {
+    pub fn start(cfg: &LlamaConfig, emit_translation: EmitTranslationFn) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("Could not bind ephemeral loopback port: {e}"))?;
         let port = listener
@@ -244,7 +226,7 @@ impl LlamaTranslator {
             .port();
         drop(listener);
 
-        let secret = generate_secret();
+        let secret = generate_secret()?;
         let url = format!("http://127.0.0.1:{port}");
         let n_gpu_layers = if cfg.gpu < 0 { "0" } else { "99" };
 
@@ -272,7 +254,14 @@ impl LlamaTranslator {
         ]);
         if cfg.gpu < 0 {
             let threads = cfg.translation_threads.max(1).to_string();
-            cmd.args(["--device", "none", "--threads", &threads, "--threads-batch", &threads]);
+            cmd.args([
+                "--device",
+                "none",
+                "--threads",
+                &threads,
+                "--threads-batch",
+                &threads,
+            ]);
         } else if let Some(device) = cfg.llama_device.as_deref().filter(|s| !s.is_empty()) {
             cmd.args(["--device", device]);
         }
@@ -359,7 +348,12 @@ impl LlamaTranslator {
         };
 
         if let Some(stdout) = child.stdout.take() {
-            spawn_log_reader(Box::new(stdout), Arc::clone(&offload), secret.clone(), false);
+            spawn_log_reader(
+                Box::new(stdout),
+                Arc::clone(&offload),
+                secret.clone(),
+                false,
+            );
         }
         if let Some(stderr) = child.stderr.take() {
             spawn_log_reader(Box::new(stderr), Arc::clone(&offload), secret.clone(), true);
@@ -400,52 +394,49 @@ impl LlamaTranslator {
             if Instant::now() >= deadline {
                 return Err("Translation model was not ready within 120 seconds".into());
             }
-            if let Some(child) = this.child.as_mut() {
-                if let Ok(Some(_)) = child.try_wait() {
-                    let logs = offload
-                        .0
-                        .lock()
-                        .unwrap()
-                        .logs
-                        .iter()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    return Err(format!("Translation runtime exited: {logs}"));
-                }
+            if let Some(child) = this.child.as_mut()
+                && let Ok(Some(_)) = child.try_wait()
+            {
+                let logs = offload
+                    .0
+                    .lock()
+                    .unwrap()
+                    .logs
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(format!("Translation runtime exited: {logs}"));
             }
             if let Ok(resp) = health_agent
                 .get(&health_url)
                 .header("Authorization", &auth)
                 .call()
+                && let Ok(body) = resp.into_body().read_to_string()
+                && let Ok(val) = serde_json::from_str::<Value>(&body)
+                && val.get("status").and_then(Value::as_str) == Some("ok")
             {
-                if let Ok(body) = resp.into_body().read_to_string() {
-                    if let Ok(val) = serde_json::from_str::<Value>(&body) {
-                        if val.get("status").and_then(Value::as_str) == Some("ok") {
-                            if cfg.gpu >= 0 {
-                                let (lock, cv) = &*offload;
-                                let mut state = lock.lock().unwrap();
-                                while !state.parsed {
-                                    let rem = deadline.saturating_duration_since(Instant::now());
-                                    if rem.is_zero() {
-                                        break;
-                                    }
-                                    let (next, _) = cv.wait_timeout(state, rem).unwrap();
-                                    state = next;
-                                }
-                                let layers = state.gpu_layers.unwrap_or(0);
-                                if layers == 0 {
-                                    return Err(
+                if cfg.gpu >= 0 {
+                    let (lock, cv) = &*offload;
+                    let mut state = lock.lock().unwrap();
+                    while !state.parsed {
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        let (next, _) = cv.wait_timeout(state, rem).unwrap();
+                        state = next;
+                    }
+                    let layers = state.gpu_layers.unwrap_or(0);
+                    if layers == 0 {
+                        return Err(
                                         "Translation runtime did not confirm GPU layer offload; select CPU explicitly or export diagnostics"
                                             .into(),
                                     );
-                                }
-                                this.gpu_layers = Some(layers);
-                            }
-                            return Ok(this);
-                        }
                     }
+                    this.gpu_layers = Some(layers);
                 }
+                return Ok(this);
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -530,9 +521,12 @@ impl Translator for LlamaTranslator {
         let mut output = String::new();
         let mut last = String::new();
 
-        while let Ok(n) = reader.read_line(&mut line) {
+        loop {
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| format!("Translation stream failed. {e}"))?;
             if n == 0 {
-                break;
+                return Err("Translation ended before completion.".into());
             }
             let trimmed = line.trim();
             if let Some(data) = trimmed.strip_prefix("data:") {
@@ -564,6 +558,9 @@ impl Translator for LlamaTranslator {
             line.clear();
         }
 
+        if output.trim().is_empty() {
+            return Err("Empty translation.".into());
+        }
         (self.emit_translation)(revision, caption_id, language, output.trim(), true);
         Ok(())
     }
@@ -595,6 +592,7 @@ pub struct TranslationDispatcher {
 impl TranslationDispatcher {
     pub fn start<F>(
         targets: Vec<String>,
+        final_only: Vec<String>,
         partial_interval: Duration,
         speech_backlog: Arc<dyn Fn() -> usize + Send + Sync>,
         dictation: bool,
@@ -612,7 +610,10 @@ impl TranslationDispatcher {
             }),
             Condvar::new(),
         ));
-        let ready = Arc::new((Mutex::new(None::<Result<Option<u32>, String>>), Condvar::new()));
+        let ready = Arc::new((
+            Mutex::new(None::<Result<Option<u32>, String>>),
+            Condvar::new(),
+        ));
 
         let bg_state = Arc::clone(&state);
         let bg_ready = Arc::clone(&ready);
@@ -638,6 +639,7 @@ impl TranslationDispatcher {
             bg_started.store(true, Ordering::Relaxed);
 
             let mut next_partial = Instant::now();
+            let mut disabled = std::collections::HashSet::new();
             let mut speech_wait_deadline: Option<Instant> = None;
 
             loop {
@@ -689,6 +691,15 @@ impl TranslationDispatcher {
 
                 let caption_id = job.utterance.to_string();
                 for target in &targets {
+                    if disabled.contains(target) || (!job.is_final && final_only.contains(target)) {
+                        continue;
+                    }
+                    // A revised source supersedes unfinished draft work on secondary lanes.
+                    if !job.is_final
+                        && (speech_backlog() > 3200 || !bg_state.0.lock().unwrap().jobs.is_empty())
+                    {
+                        break;
+                    }
                     if let Err(err) = translator.translate(
                         &job.text,
                         target,
@@ -696,6 +707,11 @@ impl TranslationDispatcher {
                         job.revision,
                         &caption_id,
                     ) {
+                        if !dictation {
+                            disabled.insert(target.clone());
+                            emit_error(&format!("Skipping {target} for this session."));
+                            continue;
+                        }
                         let msg = format!("Translation failed: {err}");
                         {
                             let (lock, cv) = &*bg_state;
@@ -751,10 +767,11 @@ impl TranslationDispatcher {
         if let Some(err) = &guard.error {
             return Err(err.clone());
         }
-        if let Some(last) = guard.jobs.back() {
-            if last.utterance == utterance && !last.is_final {
-                guard.jobs.pop_back();
-            }
+        if let Some(last) = guard.jobs.back()
+            && last.utterance == utterance
+            && !last.is_final
+        {
+            guard.jobs.pop_back();
         }
         guard.jobs.push_back(TranslationJob {
             utterance,
@@ -767,8 +784,9 @@ impl TranslationDispatcher {
             if let Some(idx) = guard.jobs.iter().position(|j| !j.is_final) {
                 guard.jobs.remove(idx);
             } else {
+                guard.jobs.pop_back();
                 return Err(
-                    "Translation cannot keep up: eight completed captions are pending. Reduce translation languages or use a faster profile."
+                    "Eight captions are pending. New translations will resume as space becomes available."
                         .into(),
                 );
             }
@@ -848,6 +866,9 @@ mod tests {
             revision: u64,
             _caption_id: &str,
         ) -> Result<(), String> {
+            if language == "Broken" {
+                return Err("unavailable".into());
+            }
             if !self.delay.is_zero() {
                 thread::sleep(self.delay);
             }
@@ -860,11 +881,38 @@ mod tests {
     }
 
     #[test]
+    fn failed_target_is_isolated_only_in_live_mode() {
+        for strict in [false, true] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let output = seen.clone();
+            let d = TranslationDispatcher::start(
+                vec!["Broken".into(), "French".into()],
+                vec![],
+                Duration::ZERO,
+                Arc::new(|| 0),
+                strict,
+                Arc::new(|_| {}),
+                move || {
+                    Ok(Box::new(MockTranslator {
+                        seen: output,
+                        delay: Duration::ZERO,
+                    }))
+                },
+            )
+            .unwrap();
+            d.submit(0, "Hello".into(), "en".into(), 1, true).unwrap();
+            assert_eq!(d.finish().is_err(), strict);
+            assert_eq!(seen.lock().unwrap().len(), usize::from(!strict));
+        }
+    }
+
+    #[test]
     fn dispatcher_coalesces_partials_and_retains_finals() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let bg_seen = Arc::clone(&seen);
         let dispatcher = TranslationDispatcher::start(
-            vec!["French".into()],
+            vec!["German".into(), "French".into()],
+            vec!["German".into()],
             Duration::from_millis(50),
             Arc::new(|| 0),
             false,
@@ -888,6 +936,14 @@ mod tests {
 
         let recorded = seen.lock().unwrap();
         assert_eq!(recorded.last().unwrap().0, "hello world");
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|(_, lang, _)| lang == "German")
+                .map(|(_, _, r)| *r)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
     }
 
     #[test]
@@ -898,6 +954,7 @@ mod tests {
         let bg_backlog = Arc::clone(&backlog);
         let dispatcher = TranslationDispatcher::start(
             vec!["French".into()],
+            vec![],
             Duration::from_millis(10),
             Arc::new(move || bg_backlog.load(Ordering::Relaxed)),
             false,
@@ -921,5 +978,34 @@ mod tests {
         }
         assert_eq!(seen.lock().unwrap().len(), 1);
         dispatcher.finish().unwrap();
+    }
+
+    #[test]
+    fn overload_rejects_only_excess_jobs_and_resumes() {
+        let d = TranslationDispatcher {
+            state: Arc::new((
+                Mutex::new(DispatcherState {
+                    jobs: VecDeque::new(),
+                    closed: false,
+                    error: None,
+                }),
+                Condvar::new(),
+            )),
+            dictation: false,
+            gpu_layers: None,
+            thread: Mutex::new(None),
+        };
+        for i in 0..100 {
+            assert_eq!(
+                d.submit(i, "text".into(), "fr".into(), i, true).is_ok(),
+                i < 8
+            );
+        }
+        {
+            let mut q = d.state.0.lock().unwrap();
+            assert_eq!(q.jobs.len(), 8);
+            q.jobs.pop_front();
+        }
+        assert!(d.submit(101, "next".into(), "fr".into(), 101, true).is_ok());
     }
 }

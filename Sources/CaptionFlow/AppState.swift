@@ -121,7 +121,7 @@ final class AppState: ObservableObject {
         installing = true; error = nil; phase = "Setting up CaptionFlow (first run only)…"
         Task {
             do {
-                try await WorkerBridge.install(preferring: preferences.pythonPath) { [weak self] message in
+                try await WorkerBridge.install(preferring: preferences.pythonPath) { [weak self = self] message in
                     Task { @MainActor in self?.phase = message }
                 }
                 installed = true; phase = "Ready"
@@ -178,7 +178,9 @@ final class AppState: ObservableObject {
         if let onTranscriptEvent {
             let source = file.map { $0.lastPathComponent } ?? preferences.source.rawValue
             let date = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short)
-            onTranscriptEvent(["type": "begin", "source": source, "date": date])
+            onTranscriptEvent(["type": "begin", "source": source, "date": date,
+                               "language": preferences.effectiveSourceLanguage,
+                               "targets": preferences.displayMode == .original ? [] : preferences.targets])
         }
         bridge.onEvent = { [weak self] event in
             DispatchQueue.main.async {
@@ -204,6 +206,7 @@ final class AppState: ObservableObject {
         case "status":
             if !stopping {
                 phase = event["message"] as? String ?? phase
+                if phase.hasPrefix("Translation unavailable") || phase.hasPrefix("Translation incomplete") { community.status = phase }
                 if phase.hasPrefix("Speaker detection") { community.status = phase }
             }
         case "ready":
@@ -446,7 +449,7 @@ final class AppState: ObservableObject {
     }
     private func fail(_ message: String) {
         session = UUID(); captureTask?.cancel(); captureTask = nil
-        if worker != nil { onTranscriptEvent?(["type": "end"]) }
+        if worker != nil { onTranscriptEvent?(["type": "interrupted"]) }
         worker?.stop(); worker = nil
         let oldAudio = audio; audio = nil
         busy = false; listening = false; stopping = false
@@ -519,7 +522,7 @@ final class AppState: ObservableObject {
                     fail("Could not finish transcribing the audio file. " + error.localizedDescription)
                     return
                 }
-                onTranscriptEvent?(["type": "end"])
+                onTranscriptEvent?(["type": "interrupted"])
                 bridge.stop(); session = UUID(); worker = nil; stopping = false; stopTask = nil
                 phase = "Stopped · unfinished processing cancelled"
                 community.status = "Stopped after the three-second processing limit. Captions already displayed are kept."

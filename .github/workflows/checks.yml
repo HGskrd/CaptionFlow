@@ -1,0 +1,34 @@
+name: Desktop checks
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      QT_QPA_PLATFORM: offscreen
+      CAPTIONFLOW_SIGNING_IDENTITY: '-'
+      CONFIGURATION: debug
+      RUSTUP_TOOLCHAIN: 1.98.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          rustup toolchain install 1.98.0 --profile minimal --component rustfmt,clippy
+          python -m pip install -r portable/requirements-linux.txt -r Sources/CaptionFlow/Resources/worker/requirements.txt scipy pillow
+          python scripts/build-audio.py
+          echo "CAPTIONFLOW_AUDIO_LIB=$PWD/portable/caption_audio.dylib" >> "$GITHUB_ENV"
+      - working-directory: gpui
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - run: |
+          python -m unittest discover -s scripts
+          python -m unittest discover -s tests_portable
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          XCODE_DEVELOPER="$DEVELOPER_DIR" ./script/test_native.sh
+          SWIFTC="$(xcrun --find swiftc)" ./scripts/build-app.sh

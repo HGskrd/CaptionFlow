@@ -1,0 +1,14 @@
+[
+  {
+    "source": "c7e9f2f3aa0fcf07592abb5c8897dbb75a366303",
+    "provider": "transcribe.cpp",
+    "ready": {"type":"ready","engine":"cohere_nano","backend":"cpu","runtime_version":"0.6.0"},
+    "library": "transcribe.dll"
+  },
+  {
+    "source": "323fac3702f6390b12b99a81cbf292fa5a2987fb",
+    "provider": "CaptionFlow Nano",
+    "ready": {"type":"ready","engine":"cohere_nano","backend":"cpu","runtime_version":"captionflow-nano-cpu"},
+    "library": null
+  }
+]

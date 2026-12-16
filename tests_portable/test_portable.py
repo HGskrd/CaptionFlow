@@ -136,7 +136,7 @@ class ServiceTests(unittest.TestCase):
         with urllib.request.urlopen(request) as response:return json.load(response)
     def test_shared_diagnostic_and_expiry(self):
         token = self.request('/v1/enroll', {'consent_version': 1})['token']
-        body = json.loads((ROOT / "docs/fixtures/diagnostic.json").read_text())
+        body = json.loads((ROOT / "docs/fixtures/diagnostic.json").read_text(encoding="utf-8"))
         self.request('/v1/diagnostics', body, token)
         for extra in ({"new_field": True}, {"schema": True}, {"metrics": [{"text": "x"}]},
                       {"hardware": {"devices": [{"Speech_Model_Path": "x"}]}}):
@@ -308,14 +308,14 @@ class SharedContractTests(unittest.TestCase):
         from caption_display import CaptionDocument
         doc = CaptionDocument()
         visible = []
-        for event in json.loads((ROOT / "docs/fixtures/session.json").read_text()):
+        for event in json.loads((ROOT / "docs/fixtures/session.json").read_text(encoding="utf-8")):
             if event["type"] == "source":
                 doc.update(event["text"], event["caption_id"], event["revision"], event["final"])
                 visible.append("".join(t.text for t in doc.entries[0]["tokens"]))
         self.assertEqual(visible, ["A", "A", "C…"])
 
     def test_diagnostic_fixture(self):
-        body = json.loads((ROOT / "docs/fixtures/diagnostic.json").read_text())
+        body = json.loads((ROOT / "docs/fixtures/diagnostic.json").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as root:
             client = feedback.Feedback(root)
             client.consent(True)
